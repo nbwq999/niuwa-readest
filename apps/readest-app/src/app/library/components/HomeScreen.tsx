@@ -32,6 +32,15 @@ interface HomeScreenProps {
 
 type DiscoverSection = 'trending' | 'ranking' | 'booklist';
 
+type DiscoveryListCache = {
+  name?: string;
+  list?: NovelDiscoveryList;
+  books: NovelDiscoveryBook[];
+  page?: number;
+  total?: number;
+  has_more?: boolean;
+};
+
 const SITE_LABELS: Record<string, string> = {
   qidian: '起点',
   qqreader: 'QQ阅读',
@@ -47,6 +56,67 @@ const SITE_LABELS: Record<string, string> = {
 };
 
 const siteLabel = (key: string, fallback = ''): string => SITE_LABELS[key] || fallback || key;
+
+// 发现页榜单每日缓存：同一份缓存只保留当天数据；跨天后读取会先删除旧缓存，再按需写入新榜单。
+const DISCOVERY_DAY_CACHE_KEY = 'niuwa.discovery.day-cache.v1';
+
+type DiscoveryDayCache = {
+  day: string;
+  entries: Record<string, unknown>;
+};
+
+const todayCacheKey = (): string => {
+  const now = new Date();
+  const month = `${now.getMonth() + 1}`.padStart(2, '0');
+  const day = `${now.getDate()}`.padStart(2, '0');
+  return `${now.getFullYear()}-${month}-${day}`;
+};
+
+const readDiscoveryDayCache = (): DiscoveryDayCache | null => {
+  try {
+    const raw = window.localStorage.getItem(DISCOVERY_DAY_CACHE_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw) as DiscoveryDayCache;
+    if (!data || data.day !== todayCacheKey() || !data.entries) {
+      // 昨天的榜单直接删掉，次日只展示新获取的内容。
+      window.localStorage.removeItem(DISCOVERY_DAY_CACHE_KEY);
+      return null;
+    }
+    return data;
+  } catch {
+    try {
+      window.localStorage.removeItem(DISCOVERY_DAY_CACHE_KEY);
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+};
+
+const readDiscoveryCache = <T,>(key: string): T | null => {
+  const cache = readDiscoveryDayCache();
+  if (!cache) return null;
+  return (cache.entries[key] as T) ?? null;
+};
+
+const writeDiscoveryCache = (key: string, value: unknown): void => {
+  try {
+    const day = todayCacheKey();
+    let cache = readDiscoveryDayCache();
+    if (!cache) {
+      cache = { day, entries: {} };
+    }
+    cache.entries[key] = value;
+    window.localStorage.setItem(DISCOVERY_DAY_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // 存储不可用时不影响正常联网加载
+  }
+};
+
+const TRENDING_CACHE_KEY = 'trending';
+const CATALOG_CACHE_KEY = 'catalog';
+const listCacheKey = (site: string, listId: string, page: number): string =>
+  `list:${site}:${listId}:${page}`;
 
 const normalizeCover = (raw?: string): string => {
   const url = (raw || '').trim();
@@ -158,13 +228,27 @@ const DiscoverySection: React.FC<{ onSelect: (book: NovelDiscoveryBook) => void 
   const loadTrending = useCallback(async (force = false) => {
     if (!hasNovelDiscovery()) return;
     if (trendingLoadedRef.current && !force) return;
+    if (!force) {
+      const cached = readDiscoveryCache<NovelDiscoveryBook[]>(TRENDING_CACHE_KEY);
+      if (cached && Array.isArray(cached) && cached.length > 0) {
+        setTrendingBooks(cached);
+        setTrendingError('');
+        setTrendingLoading(false);
+        trendingLoadedRef.current = true;
+        return;
+      }
+    }
     setTrendingLoading(true);
     setTrendingError('');
     const res = await novelDiscoveryTrending(30);
     if (!res) {
       setTrendingError('正在读榜单加载失败，请检查网络后重试');
     } else {
-      setTrendingBooks(res.books || []);
+      const nextBooks = res.books || [];
+      if (nextBooks.length > 0) {
+        writeDiscoveryCache(TRENDING_CACHE_KEY, nextBooks);
+      }
+      setTrendingBooks(nextBooks);
       trendingLoadedRef.current = true;
     }
     setTrendingLoading(false);
@@ -173,13 +257,27 @@ const DiscoverySection: React.FC<{ onSelect: (book: NovelDiscoveryBook) => void 
   const loadCatalog = useCallback(async (force = false) => {
     if (!hasNovelDiscovery()) return;
     if (catalogLoadedRef.current && !force) return;
+    if (!force) {
+      const cached = readDiscoveryCache<NovelDiscoverySite[]>(CATALOG_CACHE_KEY);
+      if (cached && Array.isArray(cached) && cached.length > 0) {
+        setCatalog(cached);
+        setCatalogError('');
+        setCatalogLoading(false);
+        catalogLoadedRef.current = true;
+        return;
+      }
+    }
     setCatalogLoading(true);
     setCatalogError('');
     const res = await novelDiscoveryCatalog();
     if (!res) {
       setCatalogError('榜单目录加载失败，请检查网络后重试');
     } else {
-      setCatalog(res.sites || []);
+      const nextSites = res.sites || [];
+      if (nextSites.length > 0) {
+        writeDiscoveryCache(CATALOG_CACHE_KEY, nextSites);
+      }
+      setCatalog(nextSites);
       catalogLoadedRef.current = true;
     }
     setCatalogLoading(false);
@@ -224,24 +322,51 @@ const DiscoverySection: React.FC<{ onSelect: (book: NovelDiscoveryBook) => void 
     const pageSize = 30;
     setActiveList({ ...list, site: source.site, siteName: source.name || siteLabel(source.site) });
     setPage(requestedPage);
-    setListLoading(true);
     setListError('');
     if (requestedPage <= 1) {
       setBooks([]);
       setTotal(0);
       setHasMore(false);
     }
+    const cached = readDiscoveryCache<DiscoveryListCache>(
+      listCacheKey(source.site, list.id, requestedPage),
+    );
+    if (cached && Array.isArray(cached.books) && cached.books.length > 0) {
+      setActiveList({
+        ...(cached.list || list),
+        site: source.site,
+        siteName: cached.name || source.name || siteLabel(source.site),
+      });
+      setBooks(cached.books);
+      setPage(Math.max(1, Number(cached.page) || requestedPage));
+      setTotal(Number(cached.total) || 0);
+      setHasMore(Boolean(cached.has_more));
+      setListLoading(false);
+      return;
+    }
+    setListLoading(true);
     const res = await novelDiscoveryList(source.site, list.id, requestedPage, pageSize);
     if (token !== listReqRef.current) return;
     if (!res) {
       setListError(`${source.name || siteLabel(source.site)}榜单加载失败，请稍后重试`);
     } else {
+      const nextBooks = res.books || [];
+      if (nextBooks.length > 0) {
+        writeDiscoveryCache(listCacheKey(source.site, list.id, requestedPage), {
+          name: res.name,
+          list: res.list,
+          books: nextBooks,
+          page: res.page,
+          total: res.total,
+          has_more: res.has_more,
+        } as DiscoveryListCache);
+      }
       setActiveList({
         ...(res.list || list),
         site: source.site,
         siteName: res.name || source.name || siteLabel(source.site),
       });
-      setBooks(res.books || []);
+      setBooks(nextBooks);
       setPage(Math.max(1, Number(res.page) || requestedPage));
       setTotal(Number(res.total) || 0);
       setHasMore(Boolean(res.has_more));
