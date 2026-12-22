@@ -1,0 +1,80 @@
+name: Build Niuwa Novel APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    name: Build 牛蛙小说 arm64 APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.1.1
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+
+      - name: Install NDK and platform 36
+        run: |
+          sdkmanager "ndk;28.2.13676358" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: niuwa-android-aarch64-cargo
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile --prefer-offline
+
+      - name: Copy pdfjs and simplecc into public
+        run: pnpm --filter @readest/readest-app setup-vendors
+
+      - name: Build Android APK
+        env:
+          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
+        run: |
+          set -euo pipefail
+          cd apps/readest-app
+          rm -rf src-tauri/gen/android
+          pnpm tauri android init
+          pnpm tauri icon ../../data/icons/readest-book.png
+          bash ../../.github/niuwa/apply-android-patch.sh
+          pnpm tauri android build -t aarch64
+          mkdir -p ../../dist
+          cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk ../../dist/牛蛙小说-arm64.apk
+          ls -lh ../../dist
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: niuwa-novel-apk
+          path: dist/牛蛙小说-arm64.apk
+          if-no-files-found: error
