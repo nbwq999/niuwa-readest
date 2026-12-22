@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 牛蛙小说：在 `pnpm tauri android init` + 还原官方 gen/android 模板之后，注入：
-# 1) NovelBridge（41 个 Go 书源接口）；2) 应用名「牛蛙小说」；3) 签名配置；4) 打包 novelcore.aar。
+# 1) NovelBridge（41 个 Go 书源接口）；2) 应用名「牛蛙小说」；3) 签名配置；4) 打包 novelcore.aar；
+# 5) 修补官方 MainActivity：保留原生返回键/手势/弹窗/触控能力，并补上双击返回桌面。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 APP="$ROOT/apps/readest-app"
@@ -10,7 +11,6 @@ NIUWA="$ROOT/.github/niuwa"
 mkdir -p "$GEN/app/libs" "$GEN/app/keystore"
 cp "$NIUWA/novelcore.aar" "$GEN/app/libs/novelcore.aar"
 cp "$NIUWA/NovelBridge.kt" "$GEN/app/src/main/java/com/bilingify/readest/NovelBridge.kt"
-cp "$NIUWA/MainActivity.kt" "$GEN/app/src/main/java/com/bilingify/readest/MainActivity.kt"
 
 # 生成临时签名 keystore（CI 用，不依赖外部密钥）
 KS="$GEN/app/keystore/niuwa.jks"
@@ -27,7 +27,7 @@ storeFile=$KS
 EOF
 
 python3 - "$GEN" <<'PY'
-import sys, os
+import sys, os, re
 gen = sys.argv[1]
 p = os.path.join(gen, 'app/build.gradle.kts')
 s = open(p, encoding='utf-8').read()
@@ -55,5 +55,83 @@ open(p, 'w', encoding='utf-8').write(s)
 sp = os.path.join(gen, 'app/src/main/res/values/strings.xml')
 ss = open(sp, encoding='utf-8').read().replace('"Readest"', '"牛蛙小说"')
 open(sp, 'w', encoding='utf-8').write(ss)
+
+# ---------- 保留官方 MainActivity，只做增量修补 ----------
+mp = os.path.join(gen, 'app/src/main/java/com/bilingify/readest/MainActivity.kt')
+ms = open(mp, encoding='utf-8').read()
+
+if 'import android.widget.Toast' not in ms:
+    assert 'import android.os.Bundle' in ms
+    ms = ms.replace('import android.os.Bundle', 'import android.os.Bundle\nimport android.widget.Toast', 1)
+
+# 1) WebView 一创建就挂上 41 书源桥
+needle = '    override fun onWebViewCreate(webView: WebView) {\n        wv = webView\n'
+assert needle in ms, 'onWebViewCreate anchor not found'
+if 'addJavascriptInterface(NovelBridge()' not in ms:
+    bridge_line = '        try { webView.addJavascriptInterface(NovelBridge(), "NovelBridge") } catch (_: Throwable) {}\n'
+    ms = ms.replace(needle, needle + bridge_line, 1)
+
+# 2) 统一返回逻辑：优先交 JS（阅读器/弹窗），其次 WebView 历史后退，最后 2 秒内再返回一次才退出桌面
+cls = 'class MainActivity : TauriActivity(), KeyDownInterceptor {'
+assert cls in ms, 'class anchor not found'
+
+fields = """
+    private var lastNiuwaBackTime = 0L
+
+    private fun niuwaExitOrToast() {
+        val now = System.currentTimeMillis()
+        if (now - lastNiuwaBackTime <= 2000L) {
+            lastNiuwaBackTime = 0L
+            finish()
+        } else {
+            lastNiuwaBackTime = now
+            Toast.makeText(this, "再按一次返回桌面", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun handleNiuwaBack() {
+        if (interceptBackKeyEnabled) {
+            wv?.evaluateJavascript(
+                "try { window.onNativeKeyDown('Back', ${KeyEvent.KEYCODE_BACK}); } catch (_) {}",
+                null
+            )
+            return
+        }
+        val webView = wv
+        if (webView == null) {
+            niuwaExitOrToast()
+            return
+        }
+        webView.evaluateJavascript(
+            "(function(){try{if(window.__niuwaHandleBack&&window.__niuwaHandleBack())return '1';" +
+                "var d=document.querySelector('dialog[open]');if(d){window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',keyCode:27,which:27,bubbles:true,cancelable:true}));return '1';}" +
+                "}catch(e){}return '0';})()"
+        ) { result ->
+            if (result == "1" || result == "\\"1\\"") return@evaluateJavascript
+            if (webView.canGoBack()) {
+                webView.goBack()
+                return@evaluateJavascript
+            }
+            niuwaExitOrToast()
+        }
+    }
+"""
+if 'handleNiuwaBack()' not in ms:
+    ms = ms.replace(cls, cls + '\n' + fields, 1)
+
+ms, n = re.subn(
+    r'OnBackInvokedCallback\s*\{\s*Log\.d\("MainActivity", "Back invoked callback triggered.*?else\s*\{\s*finish\(\)\s*\}\s*\}',
+    'OnBackInvokedCallback { handleNiuwaBack() }',
+    ms, count=1, flags=re.S)
+assert n == 1, 'OnBackInvokedCallback patch failed'
+
+ms, n = re.subn(
+    r'override fun handleOnBackPressed\(\)\s*\{.*?isEnabled = false\s*onBackPressedDispatcher\.onBackPressed\(\)\s*\}\s*\}',
+    'override fun handleOnBackPressed() {\n                    handleNiuwaBack()\n                }',
+    ms, count=1, flags=re.S)
+assert n == 1, 'OnBackPressedCallback patch failed'
+
+open(mp, 'w', encoding='utf-8').write(ms)
+print('niuwa MainActivity patched')
 print('niuwa android patch applied')
 PY
