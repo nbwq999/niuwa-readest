@@ -5,7 +5,13 @@ import type { EnvConfigType } from '@/services/environment';
 import { useLibraryStore } from '@/store/libraryStore';
 import { md5 } from '@/utils/md5';
 import { getCoverFilename } from '@/utils/book';
-import { novelDetail, type NovelBook, type NovelChapter, type NovelSearchItem } from '@/utils/novelBridge';
+import {
+  novelChapter,
+  novelDetail,
+  type NovelBook,
+  type NovelChapter,
+  type NovelSearchItem,
+} from '@/utils/novelBridge';
 import {
   getOnlineBook,
   loadOnlineShelf,
@@ -15,7 +21,13 @@ import {
 } from '@/utils/onlineLibrary';
 import { generateCoverSvg } from '@/services/send/conversion/coverGenerator';
 import { rasterizeCoverSvg } from '@/services/rss/feedBook';
-import { buildOnlineNovelUrl, onlineNovelHash, type OnlineNovelRef } from './onlineBookUrl';
+import { createTextBookFile } from '@/utils/txt';
+import {
+  buildOnlineNovelUrl,
+  onlineNovelHash,
+  type OnlineNovelRef,
+  parseOnlineNovelUrl,
+} from './onlineBookUrl';
 
 export const ONLINE_NOVEL_GROUP_NAME = '在线阅读';
 const ONLINE_NOVEL_GROUP_ID = md5('niuwa-online-novel-group');
@@ -53,12 +65,7 @@ export const prepareOnlineNovelRecord = async (
     title: target.title || book?.title || item.title,
     author: target.author || book?.author || item.author || '',
     description: target.description || book?.description || item.description || '',
-    coverUrl:
-      target.coverUrl ||
-      item.coverUrl ||
-      book?.cover_url ||
-      existing?.coverUrl ||
-      '',
+    coverUrl: target.coverUrl || item.coverUrl || book?.cover_url || existing?.coverUrl || '',
     chapters: chapters.map((c) => ({
       id: c.id,
       title: c.title,
@@ -125,6 +132,86 @@ export const ensureOnlineNovelCover = async (
   }
 };
 
+const CN_NUM = '零一二三四五六七八九';
+const chineseNumber = (n: number): string => {
+  if (n <= 10) return n === 10 ? '十' : CN_NUM[n]!;
+  if (n < 20) return '十' + CN_NUM[n % 10]!;
+  if (n < 100) return CN_NUM[Math.floor(n / 10)]! + '十' + (n % 10 ? CN_NUM[n % 10]! : '');
+  return String(n);
+};
+const chapterHeading = (index: number, title: string): string => {
+  const t = (title || '').trim();
+  if (/^第[0-9零一二三四五六七八九十百千万两]+[章节回卷]/.test(t)) return t;
+  return `第${chineseNumber(index + 1)}章 ${t || '未命名'}`;
+};
+
+/**
+ * 把在线阅读书的全本抓取成一个 TXT 文件，用于批量「下载」到本地书库离线阅读。
+ * 6 路并发抓章节，失败章节写入提示占位，不中断整本下载。
+ */
+export const buildOnlineNovelTxtFile = async (
+  book: Book,
+  onProgress?: (done: number, total: number) => void,
+): Promise<File> => {
+  const ref = parseOnlineNovelUrl(book.url || '');
+  const id = onlineBookId(ref.key, ref.bookId);
+  let record = getOnlineBook(id);
+  if (!record || !record.chapters?.length) {
+    const detail = await novelDetail(ref.key, ref.bookId);
+    if (!detail || detail.error || !detail.chapters?.length) {
+      throw new Error(detail?.error || '获取目录失败，无法下载');
+    }
+    record = {
+      id,
+      key: ref.key,
+      sourceName: ref.sourceName || detail.site || '',
+      bookId: ref.bookId,
+      title: detail.title || book.title,
+      author: detail.author || book.author || '',
+      description: detail.description || '',
+      chapters: detail.chapters.map((c) => ({
+        id: c.id,
+        title: c.title,
+        url: c.url,
+        order: c.order,
+        volume: c.volume,
+        locked: c.locked,
+      })),
+      chapterIndex: 0,
+      updatedAt: Date.now(),
+    };
+  }
+  const chapters = record.chapters;
+  if (!chapters.length) throw new Error('该书籍没有可下载的章节');
+  const texts = new Array<string>(chapters.length).fill('');
+  let cursor = 0;
+  let finished = 0;
+  const worker = async () => {
+    while (true) {
+      const i = cursor++;
+      if (i >= chapters.length) return;
+      const ch = chapters[i]!;
+      try {
+        const c = await novelChapter(record!.key, record!.bookId, ch);
+        if (c && c.content && c.content.trim()) {
+          texts[i] = `${chapterHeading(i, c.title || ch.title || '')}\n\n${c.content.trim()}\n`;
+        } else {
+          texts[i] = `${chapterHeading(i, ch.title || '')}\n\n（本章抓取失败，请稍后在源站阅读）\n`;
+        }
+      } catch {
+        texts[i] = `${chapterHeading(i, ch.title || '')}\n\n（本章抓取失败，请稍后在源站阅读）\n`;
+      }
+      finished++;
+      onProgress?.(finished, chapters.length);
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]);
+  const title = record.title || book.title;
+  const author = record.author || book.author || '';
+  const body = `${title}\n作者：${author || '佚名'}\n来源：${record.sourceName || '网络书源'}\n\n${texts.join('\n')}`;
+  return createTextBookFile(body, `《${title}》${author ? `作者：${author}` : ''}`, '网络小说');
+};
+
 /**
  * 把一本网络小说加入书库为「在线阅读」分组下的虚拟书籍：
  * 不需要本地文件，正文由阅读器按章从书源拉取，阅读进度与页面设置走 Readest 原生书籍配置。
@@ -179,7 +266,6 @@ export const buildOnlineNovelBook = async (
   return { book, record };
 };
 
-
 const legacyMigrationAttempted = new Set<string>();
 
 /**
@@ -209,7 +295,13 @@ export const migrateLegacyOnlineShelf = async (
     legacyMigrationAttempted.add(hash);
     try {
       const { book } = await buildOnlineNovelBook({
-        item: { key: rec.key, sourceName: rec.sourceName, bookId: rec.bookId, title: rec.title, author: rec.author },
+        item: {
+          key: rec.key,
+          sourceName: rec.sourceName,
+          bookId: rec.bookId,
+          title: rec.title,
+          author: rec.author,
+        },
         chapters: rec.chapters as unknown as NovelChapter[],
         title: rec.title,
         author: rec.author,

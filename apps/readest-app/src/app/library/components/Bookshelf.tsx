@@ -15,7 +15,11 @@ import { useAutoFocus } from '@/hooks/useAutoFocus';
 import { useSettingsStore } from '@/store/settingsStore';
 import { isAbsBookOrphaned, useABSServerStore } from '@/store/absServerStore';
 import { useLibraryStore } from '@/store/libraryStore';
-import { migrateLegacyOnlineShelf } from '@/services/niuwa/onlineNovelLibrary';
+import {
+  buildOnlineNovelTxtFile,
+  migrateLegacyOnlineShelf,
+} from '@/services/niuwa/onlineNovelLibrary';
+import { isOnlineNovelBook } from '@/services/niuwa/onlineBookUrl';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useMedianPageDurationsSecs } from '@/hooks/useMedianPageDurationSecs';
 import { useBookshelfDate } from '@/hooks/useBookshelfDate';
@@ -906,16 +910,7 @@ const Bookshelf: React.FC<BookshelfProps> = ({
     const handleShareIntent = (event: CustomEvent) => {
       const book = (event.detail as { book?: Book } | undefined)?.book;
       if (!book) return;
-      if (!user) {
-        // Logged-out users can't share their own files; route through the
-        // login flow instead. The /auth route preserves a return path.
-        eventDispatcher.dispatch('toast', {
-          type: 'info',
-          message: _('Sign in to share books'),
-          timeout: 2500,
-        });
-        return;
-      }
+      // 牛蛙小说：分享走系统分享面板，不需要登录。
       setShareDialogBook(book);
     };
     eventDispatcher.on('show-share-dialog', handleShareIntent);
@@ -996,11 +991,58 @@ const Bookshelf: React.FC<BookshelfProps> = ({
     isSelectMode && isTauriAppPlatform()
       ? selectAbsOfflineBooks(selectedBooks, sortedBookshelfItems, filteredBooks)
       : [];
+  const onlineSelectedBooks = useMemo(() => {
+    if (!isSelectMode) return [];
+    const selectedSet = new Set(expandBookshelfSelection(selectedBooks, sortedBookshelfItems));
+    return filteredBooks.filter(
+      (book) => selectedSet.has(book.hash) && !book.deletedAt && isOnlineNovelBook(book),
+    );
+  }, [isSelectMode, selectedBooks, sortedBookshelfItems, filteredBooks]);
 
   const downloadSelectedBooks = async () => {
     const books = downloadableBooks;
-    if (books.length === 0 && absOfflineBooks.length === 0) return;
+    const onlineBooks = onlineSelectedBooks;
+    if (books.length === 0 && absOfflineBooks.length === 0 && onlineBooks.length === 0) return;
     handleSetSelectMode(false);
+    if (onlineBooks.length > 0) {
+      if (!handleImportOnlineBook) {
+        eventDispatcher.dispatch('toast', {
+          type: 'error',
+          message: '导入接口不可用，无法下载到书库',
+          timeout: 2500,
+        });
+      } else {
+        eventDispatcher.dispatch('toast', {
+          type: 'info',
+          message: `正在下载 ${onlineBooks.length} 本在线小说到书库…`,
+          timeout: 2500,
+        });
+        let failedOnline = 0;
+        for (const onlineBook of onlineBooks) {
+          try {
+            const file = await buildOnlineNovelTxtFile(onlineBook);
+            const ok = await handleImportOnlineBook(file);
+            if (!ok) failedOnline++;
+          } catch (err) {
+            console.warn('Failed to download online novel:', onlineBook.title, err);
+            failedOnline++;
+          }
+        }
+        if (failedOnline > 0) {
+          eventDispatcher.dispatch('toast', {
+            type: 'error',
+            message: `有 ${failedOnline} 本在线小说下载失败`,
+            timeout: 3000,
+          });
+        } else {
+          eventDispatcher.dispatch('toast', {
+            type: 'success',
+            message: `已下载 ${onlineBooks.length} 本到书库，可离线阅读`,
+            timeout: 3000,
+          });
+        }
+      }
+    }
     // The library page owns the premium gate (useAbsOfflineDownload).
     if (absOfflineBooks.length > 0) {
       eventDispatcher.dispatch('abs-offline-download', { books: absOfflineBooks });
@@ -1411,7 +1453,9 @@ const Bookshelf: React.FC<BookshelfProps> = ({
           }
           sendNearbyEnabled={isTauriAppPlatform() && isLocalSendEnabled()}
           onSendNearby={sendSelectedNearby}
-          canDownload={downloadableBooks.length + absOfflineBooks.length > 0}
+          canDownload={
+            downloadableBooks.length + absOfflineBooks.length + onlineSelectedBooks.length > 0
+          }
           onOpen={openSelectedBooks}
           onGroup={groupSelectedBooks}
           onTag={tagSelectedBooks}
