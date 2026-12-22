@@ -28,6 +28,43 @@ interface OnlineNovelSearchProps {
   onImport: (file: File) => Promise<boolean>;
 }
 
+const normalizeSearchCoverUrl = (raw?: string): string => {
+  const url = (raw || '').trim();
+  if (!url) return '';
+  if (url.startsWith('//')) return 'https:' + url;
+  return url;
+};
+
+/** 书源搜索结果的封面：有真实封面就加载图片，缺失或加载失败时展示首字占位图。 */
+const NovelSearchCover: React.FC<{ item: NovelSearchItem }> = ({ item }) => {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [item.coverUrl]);
+  const src = normalizeSearchCoverUrl(item.coverUrl);
+  if (src && !failed) {
+    return (
+      <img
+        src={src}
+        alt={item.title}
+        loading='lazy'
+        draggable={false}
+        referrerPolicy='no-referrer'
+        onError={() => setFailed(true)}
+        className='bg-base-200 h-16 w-12 shrink-0 rounded-sm object-cover shadow-sm'
+      />
+    );
+  }
+  return (
+    <span className='from-primary/80 to-base-300 text-primary-content flex h-16 w-12 shrink-0 flex-col items-center justify-center gap-0.5 rounded-sm bg-gradient-to-br shadow-sm'>
+      <span className='text-lg font-bold leading-none'>{item.title.charAt(0)}</span>
+      <span className='max-w-full truncate px-0.5 text-[8px] leading-none opacity-80'>
+        {item.sourceName}
+      </span>
+    </span>
+  );
+};
+
 const CN_NUM = '零一二三四五六七八九';
 const chineseNumber = (n: number): string => {
   if (n <= 10) return n === 10 ? '十' : CN_NUM[n]!;
@@ -331,9 +368,7 @@ const OnlineNovelSearch: React.FC<OnlineNovelSearchProps> = ({ query, onImport }
               className='hover:bg-base-200 flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left'
               onClick={() => setSelected(it)}
             >
-              <span className='bg-base-200 text-base-content/60 flex h-12 w-9 shrink-0 items-center justify-center rounded-sm text-sm font-semibold'>
-                {it.title.charAt(0)}
-              </span>
+              <NovelSearchCover item={it} />
               <span className='flex min-w-0 flex-1 flex-col'>
                 <span className='text-base-content truncate text-sm font-semibold'>{it.title}</span>
                 <span className='text-base-content/60 truncate text-xs'>

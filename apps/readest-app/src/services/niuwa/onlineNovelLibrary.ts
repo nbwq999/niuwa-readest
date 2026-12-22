@@ -27,6 +27,7 @@ export interface OnlineNovelOpenTarget {
   title?: string;
   author?: string;
   description?: string;
+  coverUrl?: string;
 }
 
 export const prepareOnlineNovelRecord = async (
@@ -52,6 +53,12 @@ export const prepareOnlineNovelRecord = async (
     title: target.title || book?.title || item.title,
     author: target.author || book?.author || item.author || '',
     description: target.description || book?.description || item.description || '',
+    coverUrl:
+      target.coverUrl ||
+      item.coverUrl ||
+      book?.cover_url ||
+      existing?.coverUrl ||
+      '',
     chapters: chapters.map((c) => ({
       id: c.id,
       title: c.title,
@@ -67,17 +74,45 @@ export const prepareOnlineNovelRecord = async (
   return record;
 };
 
+const normalizeRemoteCover = (raw?: string): string => {
+  const u = (raw || '').trim();
+  if (!u) return '';
+  if (u.startsWith('//')) return 'https:' + u;
+  return u;
+};
+
 export const ensureOnlineNovelCover = async (
-  appService: Pick<AppService, 'exists' | 'createDir' | 'writeFile' | 'generateCoverImageUrl'>,
+  appService: Pick<
+    AppService,
+    'exists' | 'createDir' | 'writeFile' | 'generateCoverImageUrl' | 'updateCoverImage'
+  >,
   book: Book,
 ): Promise<string | undefined> => {
   try {
     const coverFilename = getCoverFilename(book);
-    if (!(await appService.exists(coverFilename, 'Books'))) {
+    const online = book.metadata?.onlineNovel;
+    const remote = normalizeRemoteCover(online?.coverUrl);
+    let hasCover = await appService.exists(coverFilename, 'Books');
+
+    // 优先下载书源提供的真实封面；旧版生成的占位封面也会在拿到真实地址后自动替换。
+    if (remote && online && (!hasCover || online.coverUrlSynced !== remote)) {
+      try {
+        await appService.createDir(book.hash, 'Books', true);
+        await appService.updateCoverImage(book, remote);
+        if (await appService.exists(coverFilename, 'Books')) {
+          online.coverUrlSynced = remote;
+          hasCover = true;
+        }
+      } catch (e) {
+        console.warn('Failed to download online novel cover:', remote, e);
+      }
+    }
+
+    if (!hasCover) {
       const svg = generateCoverSvg({
         title: book.title,
-        siteName: '在线阅读',
-        author: book.author || book.metadata?.onlineNovel?.sourceName || '',
+        siteName: online?.sourceName || '在线阅读',
+        author: book.author || online?.sourceName || '',
       });
       const png = await rasterizeCoverSvg(svg);
       await appService.createDir(book.hash, 'Books', true);
@@ -118,6 +153,11 @@ export const buildOnlineNovelBook = async (
       key: record.key,
       bookId: record.bookId,
       sourceName: record.sourceName,
+      coverUrl: record.coverUrl || '',
+      coverUrlSynced:
+        existingBook?.metadata?.onlineNovel?.coverUrl === record.coverUrl
+          ? existingBook.metadata.onlineNovel.coverUrlSynced
+          : undefined,
     },
   };
   const book: Book = {
@@ -148,7 +188,10 @@ const legacyMigrationAttempted = new Set<string>();
  */
 export const migrateLegacyOnlineShelf = async (
   envConfig: EnvConfigType,
-  appService: Pick<AppService, 'exists' | 'createDir' | 'writeFile' | 'generateCoverImageUrl'>,
+  appService: Pick<
+    AppService,
+    'exists' | 'createDir' | 'writeFile' | 'generateCoverImageUrl' | 'updateCoverImage'
+  >,
   existingBooks: Book[],
 ): Promise<void> => {
   let records: OnlineBookRecord[] = [];

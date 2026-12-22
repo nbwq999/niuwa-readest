@@ -16,6 +16,7 @@ export interface OnlineBookRecord {
   title: string;
   author: string;
   description?: string;
+  coverUrl?: string;
   chapters: OnlineChapterRef[];
   chapterIndex: number;
   updatedAt: number;

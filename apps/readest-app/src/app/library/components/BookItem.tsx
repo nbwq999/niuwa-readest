@@ -95,6 +95,7 @@ const BookItem: React.FC<BookItemProps> = ({
   const fitInCell = mode === 'grid' && coverFit === 'fit' && !masonry;
   const bookitemMainStyle = fitCoverInGrid ? { aspectRatio: coverAspect! } : undefined;
 
+  const onlineNovelSource = book.metadata?.onlineNovel?.sourceName?.trim() || '';
   const seriesText = formatSeries(book.metadata?.series, book.metadata?.seriesIndex);
   // Synced rows may carry untrimmed or duplicate tags; show each tag once.
   const tags = getBookTags(book);
@@ -188,6 +189,14 @@ const BookItem: React.FC<BookItemProps> = ({
             imageClassName={clsx('shadow-md', showSpine ? 'rounded-none' : 'rounded-sm')}
             onAspectRatioChange={setCoverAspect}
           />
+          {onlineNovelSource && (
+            <span
+              title={onlineNovelSource}
+              className='eink-bordered pointer-events-none absolute end-1 bottom-1 max-w-[calc(100%-0.5rem)] truncate rounded-sm bg-black/75 px-1 py-0.5 text-[9px] font-medium leading-none text-white shadow-sm'
+            >
+              {onlineNovelSource}
+            </span>
+          )}
           {isTransferring && (
             // E-ink cannot render a translucent wash — it dithers over the cover
             // art — and has no shadows. A solid panel over the whole cover left
