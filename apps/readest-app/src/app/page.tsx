@@ -1,7 +1,7 @@
 'use client';
 
-import LibraryPage from './library/page';
+import HomePage from './library/HomePage';
 
-export default function HomePage() {
-  return <LibraryPage />;
+export default function AppHomePage() {
+  return <HomePage />;
 }

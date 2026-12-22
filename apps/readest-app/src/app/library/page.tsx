@@ -133,6 +133,7 @@ import {
 } from './utils/libraryUtils';
 import Spinner from '@/components/Spinner';
 import LibraryHeader from './components/LibraryHeader';
+import MobileBottomNav from '@/components/MobileBottomNav';
 import Bookshelf from './components/Bookshelf';
 import ImportMenuPopup from './components/ImportMenuPopup';
 import GroupHeader from './components/GroupHeader';
@@ -2079,6 +2080,7 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
       aria-label={_('Your Library')}
       className={clsx(
         'library-page text-base-content full-height flex select-none flex-col overflow-hidden',
+        'max-md:pb-[calc(58px+env(safe-area-inset-bottom))]',
         libraryBgClass,
         isWebPwa && 'fixed inset-0',
         appService?.hasRoundedWindow && isRoundedWindow && 'window-border rounded-window',
@@ -2375,6 +2377,7 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
       />
       <ClipSignInAlert />
       <Toast />
+      <MobileBottomNav active='library' />
     </div>
   );
 };

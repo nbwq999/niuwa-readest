@@ -159,6 +159,37 @@ class NovelBridge {
         return id
     }
 
+    private fun dispatchResult(prefix: String, call: () -> String): String {
+        val id = prefix + seq.incrementAndGet()
+        ioPool.execute {
+            try {
+                val js = call()
+                putResult(
+                    id,
+                    if (js.isNullOrBlank()) JSONObject().put("error", "empty discovery result").toString() else js
+                )
+            } catch (t: Throwable) {
+                Log.w(TAG, "discovery call failed: $t")
+                putResult(id, JSONObject().put("error", t.message ?: "discovery failed").toString())
+            }
+        }
+        return id
+    }
+
+    /** 发现页：渠道榜单/书单目录。 */
+    @JavascriptInterface
+    fun discoveryCatalogAsync(): String = dispatchResult("dc") { Mobile.discoveryCatalog() }
+
+    /** 发现页：某榜单/书单的一页书籍。 */
+    @JavascriptInterface
+    fun discoveryListAsync(site: String, listId: String, page: Int, pageSize: Int): String =
+        dispatchResult("dl") { Mobile.discoveryList(site, listId, page.toLong(), pageSize.toLong()) }
+
+    /** 发现页：大家都在读（跨渠道交错热榜）。 */
+    @JavascriptInterface
+    fun discoveryTrendingAsync(limit: Int): String =
+        dispatchResult("dt") { Mobile.discoveryTrending(limit.toLong()) }
+
     @JavascriptInterface
     fun poll(id: String): String = if (results.containsKey(id)) "1" else ""
 

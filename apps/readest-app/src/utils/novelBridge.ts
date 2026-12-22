@@ -49,6 +49,9 @@ interface Bridge {
   searchAll(keyword: string, keysJson: string, limit: number, timeoutSec: number): string;
   detailAsync(key: string, bookId: string): string;
   chapterAsync(key: string, bookId: string, chapterJson: string): string;
+  discoveryCatalogAsync?(): string;
+  discoveryListAsync?(site: string, listId: string, page: number, pageSize: number): string;
+  discoveryTrendingAsync?(limit: number): string;
   poll(id: string): string;
   take(id: string): string;
   progress?(id: string): string;
@@ -106,7 +109,11 @@ const parseGroups = (raw: string): NovelSearchItem[] => {
   const out: NovelSearchItem[] = [];
   if (!raw) return out;
   try {
-    const groups = JSON.parse(raw) as { key: string; name: string; items: Record<string, unknown>[] }[];
+    const groups = JSON.parse(raw) as {
+      key: string;
+      name: string;
+      items: Record<string, unknown>[];
+    }[];
     for (const g of groups) {
       for (const it of g.items || []) {
         const title = String(it['title'] ?? '').trim();
@@ -308,6 +315,127 @@ export const novelChapter = async (
     const o = JSON.parse(raw) as NovelChapter & { error?: string };
     if (o.error) return null;
     return o;
+  } catch {
+    return null;
+  }
+};
+
+export interface NovelDiscoveryList {
+  id: string;
+  name: string;
+  description?: string;
+  kind: string;
+  cover_url?: string;
+  update_frequency?: string;
+  book_count?: number;
+}
+
+export interface NovelDiscoverySite {
+  site: string;
+  name: string;
+  lists: NovelDiscoveryList[];
+}
+
+export interface NovelDiscoveryCatalog {
+  sites: NovelDiscoverySite[];
+  warnings?: { site: string; error: string }[];
+}
+
+export interface NovelDiscoveryBook {
+  site: string;
+  book_id: string;
+  title: string;
+  author?: string;
+  description?: string;
+  url?: string;
+  latest_chapter?: string;
+  cover_url?: string;
+}
+
+export interface NovelDiscoveryListResponse {
+  site: string;
+  name: string;
+  list: NovelDiscoveryList;
+  books: NovelDiscoveryBook[];
+  page: number;
+  page_size: number;
+  total?: number;
+  has_more: boolean;
+}
+
+export interface NovelDiscoveryTrendingResponse {
+  books: NovelDiscoveryBook[];
+  warnings?: { site: string; error: string }[];
+}
+
+export const hasNovelDiscovery = (): boolean =>
+  !!bridge() &&
+  typeof bridge()!.discoveryCatalogAsync === 'function' &&
+  typeof bridge()!.discoveryTrendingAsync === 'function' &&
+  typeof bridge()!.discoveryListAsync === 'function';
+
+export const novelDiscoveryCatalog = async (): Promise<NovelDiscoveryCatalog | null> => {
+  const b = bridge();
+  if (!b || typeof b.discoveryCatalogAsync !== 'function') return null;
+  let id = '';
+  try {
+    id = b.discoveryCatalogAsync();
+  } catch {
+    return null;
+  }
+  const raw = await waitResult(id, 30000);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as NovelDiscoveryCatalog & { error?: string };
+    if (parsed.error) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
+export const novelDiscoveryTrending = async (
+  limit = 30,
+): Promise<NovelDiscoveryTrendingResponse | null> => {
+  const b = bridge();
+  if (!b || typeof b.discoveryTrendingAsync !== 'function') return null;
+  let id = '';
+  try {
+    id = b.discoveryTrendingAsync(limit);
+  } catch {
+    return null;
+  }
+  const raw = await waitResult(id, 20000);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as NovelDiscoveryTrendingResponse & { error?: string };
+    if (parsed.error) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
+export const novelDiscoveryList = async (
+  site: string,
+  listId: string,
+  page = 1,
+  pageSize = 30,
+): Promise<NovelDiscoveryListResponse | null> => {
+  const b = bridge();
+  if (!b || typeof b.discoveryListAsync !== 'function') return null;
+  let id = '';
+  try {
+    id = b.discoveryListAsync(site, listId, page, pageSize);
+  } catch {
+    return null;
+  }
+  const raw = await waitResult(id, 35000);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as NovelDiscoveryListResponse & { error?: string };
+    if (parsed.error) return null;
+    return parsed;
   } catch {
     return null;
   }
