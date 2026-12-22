@@ -66,6 +66,8 @@ jobs:
           rm -rf src-tauri/gen/android
           pnpm tauri android init
           pnpm tauri icon ../../data/icons/readest-book.png
+          # 还原仓库里官方定制过的 gen/android 模板（含 flavor 映射/签名读取等）
+          git checkout -- src-tauri/gen/android
           bash ../../.github/niuwa/apply-android-patch.sh
           pnpm tauri android build -t aarch64
           mkdir -p ../../dist
