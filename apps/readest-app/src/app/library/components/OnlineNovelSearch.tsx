@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import Dialog from '@/components/Dialog';
 import { useTranslation } from '@/hooks/useTranslation';
 import { createTextBookFile } from '@/utils/txt';
+import { openOnlineReader } from './OnlineShelf';
 import {
   hasNovelBridge,
   novelChapter,
@@ -106,7 +107,7 @@ const OnlineNovelDetail: React.FC<{
         setDone(finished);
       }
     };
-    await Promise.all([worker(), worker(), worker(), worker()]);
+    await Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]);
     if (cancelRef.current) {
       setBusy(false);
       setMessage('已取消下载');
@@ -194,11 +195,22 @@ const OnlineNovelDetail: React.FC<{
                   </button>
                   <button
                     type='button'
-                    className='btn btn-primary btn-sm'
+                    className='btn btn-outline btn-sm'
                     onClick={() => void startDownload()}
                     disabled={!chapters.length}
                   >
-                    {message ? '重新下载' : '下载全本并加入书库'}
+                    {message ? '重新下载到书库' : '下载全本到书库'}
+                  </button>
+                  <button
+                    type='button'
+                    className='btn btn-primary btn-sm'
+                    onClick={() => {
+                      if (!item) return;
+                      openOnlineReader(item, book);
+                      onClose();
+                    }}
+                  >
+                    在线阅读
                   </button>
                 </>
               )}

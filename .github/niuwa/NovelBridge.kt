@@ -17,7 +17,7 @@ class NovelBridge {
     private val seq = AtomicLong(0)
     private val results = ConcurrentHashMap<String, String>()
     private val searchPool = Executors.newFixedThreadPool(32)
-    private val ioPool = Executors.newFixedThreadPool(2)
+    private val ioPool = Executors.newFixedThreadPool(8)
     private val siteNames: Map<String, String> by lazy {
         val m = HashMap<String, String>()
         try {
