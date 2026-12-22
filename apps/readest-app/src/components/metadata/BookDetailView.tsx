@@ -33,6 +33,7 @@ import {
   getSeriesIndex,
 } from '@/utils/book';
 import { isFeedBook } from '@/services/rss/feedBookUrl';
+import { isOnlineNovelBook } from '@/services/niuwa/onlineBookUrl';
 import { isBookOrbitSyncedBook } from '@/services/bookorbit/librarySync';
 import { saveSysSettings } from '@/helpers/settings';
 import BookCover from '@/components/BookCover';
@@ -224,7 +225,7 @@ const BookDetailView: React.FC<BookDetailViewProps> = ({
               </button>
             )}
             {/* A feed book is fileless — there is nothing to push (#5307). */}
-            {book.downloadedAt && !isFeedBook(book) && !isBookOrbitSyncedBook(book) && onUpload && (
+            {book.downloadedAt && !isFeedBook(book) && !isOnlineNovelBook(book) && !isBookOrbitSyncedBook(book) && onUpload && (
               <button onClick={onUpload} title={_('Upload to Cloud')}>
                 <MdOutlineCloudUpload className='fill-base-content' />
               </button>

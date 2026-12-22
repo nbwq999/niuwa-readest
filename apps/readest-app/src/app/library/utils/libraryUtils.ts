@@ -26,6 +26,7 @@ import type { TranslationFunc } from '@/hooks/useTranslation';
 import { getUserLang, stubTranslation as _ } from '@/utils/misc';
 import { SHOW_UNREAD_STATUS_BADGE, SIZE_PER_LOC, SIZE_PER_TIME_UNIT } from '@/services/constants';
 import { isFeedBook } from '@/services/rss/feedBookUrl';
+import { isOnlineNovelBook } from '@/services/niuwa/onlineBookUrl';
 import { isAbsOfflineCapable, isAudiobook } from '@/utils/audiobook';
 import type { CalibreCustomColumn } from '@/libs/document';
 
@@ -257,6 +258,7 @@ export const selectDownloadableBooks = (
       hashes.has(book.hash) &&
       !book.deletedAt &&
       !isFeedBook(book) &&
+      !isOnlineNovelBook(book) &&
       !!book.uploadedAt &&
       !book.downloadedAt,
   );

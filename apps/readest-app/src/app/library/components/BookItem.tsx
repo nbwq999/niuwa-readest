@@ -19,6 +19,7 @@ import { LibraryCoverFitType, LibraryViewModeType } from '@/types/settings';
 import { navigateToLogin } from '@/utils/nav';
 import { isReadestCloudStorageActive } from '@/services/sync/cloudSyncProvider';
 import { isFeedBook } from '@/services/rss/feedBookUrl';
+import { isOnlineNovelBook } from '@/services/niuwa/onlineBookUrl';
 import { isBookOrbitSyncedBook } from '@/services/bookorbit/librarySync';
 import { isAbsEbook, isAudiobook } from '@/utils/audiobook';
 import { formatAuthors, formatDescription, formatSeries } from '@/utils/book';
@@ -114,6 +115,7 @@ const BookItem: React.FC<BookItemProps> = ({
   const hasCloudAction =
     !isTransferring &&
     !isFeedBook(book) &&
+    !isOnlineNovelBook(book) &&
     !isAudiobook(book) &&
     (isBookOrbitSyncedBook(book)
       ? !book.downloadedAt

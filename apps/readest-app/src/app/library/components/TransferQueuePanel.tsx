@@ -25,6 +25,7 @@ import {
 } from '@/services/sync/cloudSyncProvider';
 import { isSyncCategoryEnabled } from '@/services/sync/syncCategories';
 import { isFeedBook } from '@/services/rss/feedBookUrl';
+import { isOnlineNovelBook } from '@/services/niuwa/onlineBookUrl';
 import { isBookOrbitSyncedBook } from '@/services/bookorbit/librarySync';
 import {
   TransferItem,
@@ -221,12 +222,16 @@ const TransferQueuePanel: React.FC = () => {
   // the queue with transfers that can never resolve a source.
   const booksToUpload = getVisibleLibrary().filter(
     (book) =>
-      book.downloadedAt && !book.uploadedAt && !isFeedBook(book) && !isBookOrbitSyncedBook(book),
+      book.downloadedAt &&
+      !book.uploadedAt &&
+      !isFeedBook(book) &&
+      !isOnlineNovelBook(book) &&
+      !isBookOrbitSyncedBook(book),
   );
   const downloadAllowed = readestStorageActive || getActiveFileSyncBackends(settings).length > 0;
   const booksToDownload = downloadAllowed
     ? getVisibleLibrary().filter(
-        (book) => book.uploadedAt && !book.downloadedAt && !isFeedBook(book),
+        (book) => book.uploadedAt && !book.downloadedAt && !isFeedBook(book) && !isOnlineNovelBook(book),
       )
     : [];
 

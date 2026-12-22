@@ -22,6 +22,8 @@ import {
 } from '@/services/opds/pseStream';
 import type { FileSystem } from '@/types/system';
 import { isFeedBookUrl, parseFeedBookUrl } from '@/services/rss/feedBookUrl';
+import { isOnlineNovelUrl } from '@/services/niuwa/onlineBookUrl';
+import { makeOnlineNovelBookDoc } from '@/services/niuwa/onlineBookDoc';
 import { openFeedBookDoc } from '@/services/rss/feedReader';
 import { computeBookNav, hydrateBookNav, isBookNavCacheCurrent, updateToc } from '@/services/nav';
 import {
@@ -279,6 +281,7 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
       }
       const isPseStream = !!book.url && isPseStreamFileName(book.url);
       const isFeed = !!book.url && isFeedBookUrl(book.url);
+      const isOnlineNovel = !!book.url && isOnlineNovelUrl(book.url);
       let bookDoc = bookData?.bookDoc;
       let docFormat = bookData?.docFormat;
       let fileStamp = bookData?.fileStamp;
@@ -303,7 +306,7 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
         known: config.widePages,
         onFound: (ids) => useBookDataStore.getState().setConfig(id, { widePages: ids }),
       });
-      if (!bookDoc || (!isPseStream && !isFeed && !file) || reload) {
+      if (!bookDoc || (!isPseStream && !isFeed && !isOnlineNovel && !file) || reload) {
         console.log('Loading book', key);
         if (isPseStream) {
           const data = parsePseStreamFileName(book.url!);
@@ -315,6 +318,9 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
           // AppService publicly exposes the readFile/writeFile/exists surface of FileSystem.
           const fs = appService as unknown as FileSystem;
           bookDoc = await openFeedBookDoc(fs, book.hash, feedUrl, book.title);
+          file = null;
+        } else if (isOnlineNovel) {
+          bookDoc = await makeOnlineNovelBookDoc(book);
           file = null;
         } else {
           // An EPUB keeps what its first open parsed from its package and
@@ -391,7 +397,12 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
       config.booknotes = config.booknotes?.filter((booknote) => booknote.cfi) ?? [];
       // Load cached book navigation (TOC + section fragments) or compute and persist.
       // Feed manifests grow between opens, so feed books always recompute instead.
-      if (book.format === 'EPUB' && bookDoc.rendition?.layout !== 'pre-paginated') {
+      // 在线阅读书的目录直接使用虚拟 BookDoc 的 toc，避免打开时批量拉取全部章节算 nav。
+      if (
+        book.format === 'EPUB' &&
+        bookDoc.rendition?.layout !== 'pre-paginated' &&
+        !isOnlineNovel
+      ) {
         const cachedNav = isFeed ? null : await appService.loadBookNav(book);
         if (isBookNavCacheCurrent(cachedNav) && process.env.NODE_ENV === 'production') {
           hydrateBookNav(bookDoc, cachedNav);

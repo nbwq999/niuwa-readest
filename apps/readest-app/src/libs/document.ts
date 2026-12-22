@@ -102,6 +102,8 @@ export type BookMetadata = {
 
   calibreColumns?: CalibreCustomColumn[];
   feedUrl?: string;
+  // 牛蛙小说：在线阅读的虚拟书籍（没有本地文件，正文从书源按章拉取）。
+  onlineNovel?: { key: string; bookId: string; sourceName?: string };
 
   // Audiobookshelf mirrors. An ABS stub is fileless: its identity is the
   // synthetic `abs://<serverId>/<itemId>` filePath, and the library badge is

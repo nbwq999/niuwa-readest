@@ -3,8 +3,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import Dialog from '@/components/Dialog';
 import { useTranslation } from '@/hooks/useTranslation';
+import { useEnv } from '@/context/EnvContext';
+import { useAppRouter } from '@/hooks/useAppRouter';
+import { useLibraryStore } from '@/store/libraryStore';
+import { navigateToReader } from '@/utils/nav';
 import { createTextBookFile } from '@/utils/txt';
-import { openOnlineReader } from './OnlineShelf';
+import {
+  buildOnlineNovelBook,
+  ensureOnlineNovelCover,
+} from '@/services/niuwa/onlineNovelLibrary';
+import { onlineNovelHash } from '@/services/niuwa/onlineBookUrl';
 import {
   hasNovelBridge,
   novelChapter,
@@ -40,7 +48,10 @@ const OnlineNovelDetail: React.FC<{
   onImport: (file: File) => Promise<boolean>;
 }> = ({ item, onClose, onImport }) => {
   const _ = useTranslation();
+  const router = useAppRouter();
+  const { appService, envConfig } = useEnv();
   const [book, setBook] = useState<NovelBook | null>(null);
+  const [openingOnline, setOpeningOnline] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -58,6 +69,7 @@ const OnlineNovelDetail: React.FC<{
     setDone(0);
     setTotal(0);
     setMessage(null);
+    setOpeningOnline(false);
     setLoading(true);
     novelDetail(item.key, item.bookId)
       .then((b) => {
@@ -138,12 +150,47 @@ const OnlineNovelDetail: React.FC<{
     }
   };
 
+  const startOnlineRead = async () => {
+    if (!item || !book || openingOnline) return;
+    setOpeningOnline(true);
+    setError(null);
+    try {
+      const ref = { key: item.key, bookId: item.bookId, sourceName: item.sourceName };
+      const existing = useLibraryStore.getState().getBookByHash(onlineNovelHash(ref)) || null;
+      const { book: onlineBook } = await buildOnlineNovelBook(
+        {
+          item,
+          book,
+          title: book.title || item.title,
+          author: book.author || item.author || '',
+          description: book.description || item.description || '',
+        },
+        existing,
+      );
+      if (appService) {
+        const cover = await ensureOnlineNovelCover(appService, onlineBook);
+        if (cover) {
+          onlineBook.coverImageUrl = cover;
+          onlineBook.coverDownloadedAt = Date.now();
+        }
+      }
+      await useLibraryStore.getState().updateBooks(envConfig, [onlineBook]);
+      onClose();
+      setTimeout(() => {
+        navigateToReader(router, [onlineBook.hash]);
+      }, 0);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '打开在线阅读失败');
+      setOpeningOnline(false);
+    }
+  };
+
   const chapters = book?.chapters || [];
   return (
     <Dialog
       isOpen={!!item}
       onClose={() => {
-        if (!busy) onClose();
+        if (!busy && !openingOnline) onClose();
       }}
       title={item?.title || ''}
       boxClassName='sm:w-[560px]! sm:max-w-[560px]! sm:h-auto! sm:max-h-[82vh]!'
@@ -204,13 +251,10 @@ const OnlineNovelDetail: React.FC<{
                   <button
                     type='button'
                     className='btn btn-primary btn-sm'
-                    onClick={() => {
-                      if (!item) return;
-                      openOnlineReader(item, book);
-                      onClose();
-                    }}
+                    onClick={() => void startOnlineRead()}
+                    disabled={openingOnline || !chapters.length}
                   >
-                    在线阅读
+                    {openingOnline ? '正在打开阅读器…' : '在线阅读'}
                   </button>
                 </>
               )}

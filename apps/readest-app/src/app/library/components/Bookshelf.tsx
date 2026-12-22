@@ -15,6 +15,7 @@ import { useAutoFocus } from '@/hooks/useAutoFocus';
 import { useSettingsStore } from '@/store/settingsStore';
 import { isAbsBookOrphaned, useABSServerStore } from '@/store/absServerStore';
 import { useLibraryStore } from '@/store/libraryStore';
+import { migrateLegacyOnlineShelf } from '@/services/niuwa/onlineNovelLibrary';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useMedianPageDurationsSecs } from '@/hooks/useMedianPageDurationSecs';
 import { useBookshelfDate } from '@/hooks/useBookshelfDate';
@@ -93,8 +94,6 @@ import SetStatusAlert from './SetStatusAlert';
 import { useOpenBook } from '../hooks/useOpenBook';
 import LibrarySearchResults from './LibrarySearchResults';
 import OnlineNovelSearch from './OnlineNovelSearch';
-import OnlineShelf from './OnlineShelf';
-import OnlineReaderHost from './OnlineReader';
 
 export interface ContentSearchRequest {
   query: string;
@@ -156,6 +155,11 @@ const Bookshelf: React.FC<BookshelfProps> = ({
   const router = useRouter();
   const searchParams = useSearchParams();
   const { envConfig, appService } = useEnv();
+
+  useEffect(() => {
+    if (!appService) return;
+    void migrateLegacyOnlineShelf(envConfig, appService, libraryBooks);
+  }, [appService, envConfig, libraryBooks]);
   const { settings } = useSettingsStore();
   const { safeAreaInsets } = useThemeStore();
 
@@ -1308,8 +1312,6 @@ const Bookshelf: React.FC<BookshelfProps> = ({
       aria-label={_('Bookshelf')}
       className='bookshelf flex min-h-0 grow flex-col focus:outline-hidden'
     >
-      <OnlineReaderHost />
-      {!contentSearch?.query.trim() && !queryTerm && <OnlineShelf />}
       {!contentSearch?.query.trim() && queryTerm && handleImportOnlineBook && (
         <OnlineNovelSearch query={queryTerm} onImport={handleImportOnlineBook} />
       )}

@@ -4,6 +4,8 @@ export interface OnlineChapterRef {
   title?: string;
   url?: string;
   order?: number;
+  volume?: string;
+  locked?: boolean;
 }
 
 export interface OnlineBookRecord {

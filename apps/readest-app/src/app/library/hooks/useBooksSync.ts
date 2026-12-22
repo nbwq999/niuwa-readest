@@ -16,6 +16,7 @@ import {
 } from '@/services/sync/cloudSyncProvider';
 import { isDemoBook } from '@/services/demoBooks';
 import { isFeedBook } from '@/services/rss/feedBookUrl';
+import { isOnlineNovelBook } from '@/services/niuwa/onlineBookUrl';
 import { isBookOrbitSyncedBook } from '@/services/bookorbit/librarySync';
 import { ensureFeedBookCover } from '@/services/rss/feedBook';
 import { fetchAbsBookCover } from '@/services/audiobookshelf/librarySync';
@@ -364,7 +365,7 @@ export const useBooksSync = () => {
     const newBooks = cloudBooks.filter(
       (newBook) =>
         !bookHashesInLibrary.has(newBook.hash) &&
-        (newBook.uploadedAt || isFeedBook(newBook) || isAudiobook(newBook)) &&
+        (newBook.uploadedAt || isFeedBook(newBook) || isOnlineNovelBook(newBook) || isAudiobook(newBook)) &&
         !newBook.deletedAt,
     );
 
