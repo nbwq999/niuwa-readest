@@ -13,6 +13,7 @@ import {
 import { useEnv } from '@/context/EnvContext';
 import { useThemeStore } from '@/store/themeStore';
 import { OnlineNovelDetail } from './OnlineNovelSearch';
+import ArchiveShelf from './ArchiveShelf';
 import MobileBottomNav from '@/components/MobileBottomNav';
 import {
   hasNovelBridge,
@@ -30,7 +31,7 @@ interface HomeScreenProps {
   onImport: (file: File) => Promise<boolean>;
 }
 
-type DiscoverSection = 'trending' | 'ranking' | 'booklist';
+type DiscoverSection = 'ranking' | 'booklist';
 
 type DiscoveryListCache = {
   name?: string;
@@ -202,7 +203,8 @@ const DiscoveryBookGrid: React.FC<{
 const DiscoverySection: React.FC<{ onSelect: (book: NovelDiscoveryBook) => void }> = ({
   onSelect,
 }) => {
-  const [section, setSection] = useState<DiscoverSection>('trending');
+  const [section, setSection] = useState<DiscoverSection>('ranking');
+  const isDarkMode = useThemeStore((state) => state.isDarkMode);
   const [trendingBooks, setTrendingBooks] = useState<NovelDiscoveryBook[]>([]);
   const [trendingLoading, setTrendingLoading] = useState(false);
   const [trendingError, setTrendingError] = useState('');
@@ -285,12 +287,14 @@ const DiscoverySection: React.FC<{ onSelect: (book: NovelDiscoveryBook) => void 
 
   useEffect(() => {
     if (!hasNovelDiscovery()) return;
-    if (section === 'trending') {
-      void loadTrending();
-    } else {
-      void loadCatalog();
-    }
-  }, [section, loadTrending, loadCatalog]);
+    void loadTrending();
+    void loadCatalog();
+  }, [loadTrending, loadCatalog]);
+
+  useEffect(() => {
+    if (!hasNovelDiscovery()) return;
+    void loadCatalog();
+  }, [section, loadCatalog]);
 
   const sitesForSection = useMemo(
     () =>
@@ -410,66 +414,77 @@ const DiscoverySection: React.FC<{ onSelect: (book: NovelDiscoveryBook) => void 
 
   return (
     <section className='mt-2 flex flex-col'>
-      <div className='flex items-center justify-between px-4 pb-2'>
+      <div className='flex items-center justify-between px-4 pb-1'>
         <div className='flex items-center gap-1.5'>
           <MdWhatshot className='text-primary h-5 w-5' />
+          <h2 className='text-base-content text-base font-bold'>大家都在读</h2>
+        </div>
+        <span className='text-base-content/50 text-[11px]'>
+          {trendingLoading ? '正在汇总…' : `${trendingBooks.length} 本`}
+        </span>
+      </div>
+      <div className='flex items-end justify-between px-4 pb-1'>
+        <span className='text-base-content/45 text-[10px] font-semibold tracking-widest'>
+          TRENDING NOW · 全站正在读
+        </span>
+        {trendingBooks.length > 0 && (
+          <span className='text-base-content/40 text-[10px]'>左右滑动翻书 · 点中间看详情</span>
+        )}
+      </div>
+
+      <div className='pb-1'>
+        {trendingLoading && trendingBooks.length === 0 && renderStatus('正在汇总各渠道热读作品…')}
+        {!trendingLoading &&
+          trendingError &&
+          renderStatus(trendingError, true, () => void loadTrending(true))}
+        {!trendingLoading &&
+          !trendingError &&
+          trendingBooks.length === 0 &&
+          renderStatus('暂时没有可展示的热读作品。')}
+        {trendingBooks.length > 0 && (
+          <ArchiveShelf
+            books={trendingBooks}
+            onSelect={onSelect}
+            sourceLabel={(book) => siteLabel(book.site)}
+            dark={isDarkMode}
+          />
+        )}
+      </div>
+
+      <div className='mt-3 flex items-center justify-between px-4 pb-2'>
+        <div className='flex items-center gap-1.5'>
+          <MdOutlineLibraryBooks className='text-primary h-4 w-4' />
           <h2 className='text-base-content text-base font-bold'>全网推荐榜单</h2>
         </div>
         <span className='text-base-content/45 text-[10px]'>来自原站公开榜单</span>
       </div>
 
-      <div className='bg-base-200/80 mx-4 mb-3 flex rounded-2xl p-1'>
-        {(
-          [
-            ['trending', '大家都在读'],
-            ['ranking', '排行榜'],
-            ['booklist', '书单推荐'],
-          ] as const
-        ).map(([key, label]) => (
-          <button
-            key={key}
-            type='button'
-            onClick={() => switchSection(key)}
-            className={clsx(
-              'flex-1 rounded-xl py-2 text-xs font-semibold transition-colors',
-              section === key ? 'bg-base-100 text-primary shadow-sm' : 'text-base-content/60',
-            )}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
       {!hasNovelDiscovery() && renderStatus('当前环境未接入发现页书源')}
 
-      {hasNovelDiscovery() && !activeList && section === 'trending' && (
-        <div className='px-1'>
-          <div className='flex items-end justify-between px-3 pb-2'>
-            <div>
-              <div className='text-base-content/45 text-[10px] font-semibold tracking-widest'>
-                TRENDING NOW
-              </div>
-              <div className='text-base-content text-sm font-bold'>全站正在读</div>
-            </div>
-            <span className='text-base-content/50 text-[11px]'>
-              {trendingLoading ? '正在汇总…' : `${trendingBooks.length} 本`}
-            </span>
-          </div>
-          {trendingLoading && trendingBooks.length === 0 && renderStatus('正在汇总各渠道热读作品…')}
-          {!trendingLoading &&
-            trendingError &&
-            renderStatus(trendingError, true, () => void loadTrending(true))}
-          {!trendingLoading &&
-            !trendingError &&
-            trendingBooks.length === 0 &&
-            renderStatus('暂时没有可展示的热读作品。')}
-          {trendingBooks.length > 0 && (
-            <DiscoveryBookGrid books={trendingBooks} onSelect={onSelect} />
-          )}
+      {hasNovelDiscovery() && (
+        <div className='bg-base-200/80 mx-4 mb-3 flex rounded-2xl p-1'>
+          {(
+            [
+              ['ranking', '排行榜'],
+              ['booklist', '书单推荐'],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type='button'
+              onClick={() => switchSection(key)}
+              className={clsx(
+                'flex-1 rounded-xl py-2 text-xs font-semibold transition-colors',
+                section === key ? 'bg-base-100 text-primary shadow-sm' : 'text-base-content/60',
+              )}
+            >
+              {label}
+            </button>
+          ))}
         </div>
       )}
 
-      {hasNovelDiscovery() && !activeList && section !== 'trending' && (
+      {hasNovelDiscovery() && !activeList && (
         <div>
           <div className='px-3 pb-2'>
             <div className='text-base-content/45 text-[10px] font-semibold tracking-widest'>
