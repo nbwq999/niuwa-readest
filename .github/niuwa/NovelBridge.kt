@@ -16,7 +16,7 @@ import java.util.concurrent.atomic.AtomicLong
 class NovelBridge {
     private val seq = AtomicLong(0)
     private val results = ConcurrentHashMap<String, String>()
-    private val searchPool = Executors.newFixedThreadPool(8)
+    private val searchPool = Executors.newFixedThreadPool(32)
     private val ioPool = Executors.newFixedThreadPool(2)
     private val siteNames: Map<String, String> by lazy {
         val m = HashMap<String, String>()
@@ -60,7 +60,7 @@ class NovelBridge {
             val id = "s" + seq.incrementAndGet()
             val keys = JSONArray(keysJson)
             val lim = if (limit <= 0) 8 else limit
-            val workers = Math.min(keys.length().coerceAtLeast(1), 8)
+            val workers = Math.min(keys.length().coerceAtLeast(1), 32)
             val latch = java.util.concurrent.CountDownLatch(workers)
             val cursor = java.util.concurrent.atomic.AtomicInteger(0)
             for (w in 0 until workers) {

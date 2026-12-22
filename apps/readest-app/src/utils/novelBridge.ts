@@ -113,7 +113,7 @@ export const novelSearchAll = async (keyword: string, limit = 8): Promise<NovelS
   } catch {
     return [];
   }
-  const raw = await waitResult(id, 30000);
+  const raw = await waitResult(id, 90000);
   if (!raw) return [];
   const out: NovelSearchItem[] = [];
   try {

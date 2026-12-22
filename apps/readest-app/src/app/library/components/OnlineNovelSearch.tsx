@@ -218,6 +218,7 @@ const OnlineNovelSearch: React.FC<OnlineNovelSearchProps> = ({ query, onImport }
   const [loading, setLoading] = useState(false);
   const [items, setItems] = useState<NovelSearchItem[]>([]);
   const [sourceCount, setSourceCount] = useState(0);
+  const [totalCount, setTotalCount] = useState(0);
   const [selected, setSelected] = useState<NovelSearchItem | null>(null);
   const reqRef = useRef(0);
 
@@ -231,7 +232,9 @@ const OnlineNovelSearch: React.FC<OnlineNovelSearchProps> = ({ query, onImport }
     const req = ++reqRef.current;
     setLoading(true);
     setItems([]);
-    setSourceCount(novelSites().filter((s) => s.search).length);
+    const allSites = novelSites();
+    setTotalCount(allSites.length);
+    setSourceCount(allSites.filter((s) => s.search).length);
     const timer = setTimeout(() => {
       novelSearchAll(q)
         .then((res) => {
@@ -250,8 +253,8 @@ const OnlineNovelSearch: React.FC<OnlineNovelSearchProps> = ({ query, onImport }
   return (
     <div className='border-base-200 bg-base-100 mx-2 mb-2 shrink-0 rounded-xl border px-3 py-2'>
       <div className='text-base-content/70 flex items-center justify-between pb-1 text-xs font-semibold'>
-        <span>网络书源（内置 {sourceCount || 41} 个接口）</span>
-        <span>{loading ? '正在并发搜索…' : `找到 ${items.length} 本`}</span>
+        <span>网络书源（内置 {totalCount || 41} 个接口，{sourceCount || 31} 个支持搜索）</span>
+        <span>{loading ? '正在并发搜索（最多约 1 分钟）…' : `找到 ${items.length} 本`}</span>
       </div>
       {loading && <progress className='progress progress-success mb-1 h-1 w-full' />}
       {!loading && items.length === 0 && (
