@@ -162,6 +162,10 @@ class NovelBridge {
     @JavascriptInterface
     fun poll(id: String): String = if (results.containsKey(id)) "1" else ""
 
+    /** 返回当前已完成的各源结果（不删除），供 JS 边搜边显示。 */
+    @JavascriptInterface
+    fun progress(id: String): String = results["acc$id"] ?: ""
+
     @JavascriptInterface
     fun take(id: String): String = results.remove(id) ?: ""
 
