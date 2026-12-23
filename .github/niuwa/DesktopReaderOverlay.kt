@@ -549,7 +549,7 @@ object DesktopOverlayManager {
         val lineMinus = makeSmallChip(app, "紧") { adjustLineHeight(-0.1f) }
         lineRow.addView(lineMinus)
         lineHeightLabel = TextView(app).apply {
-            text = String.format(java.util.Locale.US, "%.1f", lineHeight)
+            text = String.format(java.util.Locale.US, "%.1f", this@DesktopOverlayManager.lineHeight)
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
