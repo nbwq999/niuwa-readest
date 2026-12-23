@@ -10,6 +10,7 @@ import android.content.BroadcastReceiver
 import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -34,6 +35,7 @@ import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import com.doubao.gonovel.mobile.Mobile
@@ -62,6 +64,9 @@ object DesktopOverlayManager {
     private const val KEY_LINE_HEIGHT = "line_height"
     private const val KEY_TEXT_COLOR = "text_color"
     private const val KEY_BOLD = "bold"
+    private const val KEY_FONT_ALPHA = "font_alpha"
+    private const val KEY_OVERLAY_WIDTH = "overlay_width"
+    private const val KEY_TEXT_HEIGHT = "text_height"
     private const val TWO_FINGER_PRESS_MS = 1000L
     private const val CHANNEL_ID = "niuwa_desktop_overlay"
     private const val NOTIFICATION_ID = 8848
@@ -101,9 +106,14 @@ object DesktopOverlayManager {
     private var controlsView: View? = null
     private var lockBtn: TextView? = null
     private var settingsPanel: LinearLayout? = null
+    private var settingsScroll: ScrollView? = null
+    private var columnRoot: LinearLayout? = null
     private var settingsButton: TextView? = null
     private var fontSizeLabel: TextView? = null
     private var lineHeightLabel: TextView? = null
+    private var opacitySeek: SeekBar? = null
+    private var opacityLabel: TextView? = null
+    private var resizeHandle: View? = null
     private var weightNormalBtn: TextView? = null
     private var weightBoldBtn: TextView? = null
     private val colorSwatches = mutableListOf<Pair<Int, View>>()
@@ -131,6 +141,13 @@ object DesktopOverlayManager {
     private var twoFingerActive = false
     private var twoFingerDownX = 0f
     private var twoFingerDownY = 0f
+    private var resizeStartX = 0f
+    private var resizeStartY = 0f
+    private var resizeStartWidth = 0
+    private var resizeStartHeight = 0
+    // 未固定时用户自定义的窗口宽度与正文可视高度；0 表示使用默认尺寸。
+    private var customWidthPx = 0
+    private var customTextHeightPx = 0
 
     // 在线阅读书籍由原生直接抓取下一章，不依赖退到后台后会被系统冻结的 WebView 定时器。
     private var onlineMode = false
@@ -151,6 +168,7 @@ object DesktopOverlayManager {
     private var fontSize = 18f
     private var lineHeight = 1.45f
     private var textColor = Color.WHITE
+    private var fontAlphaPercent = 100
     private var bold = false
     private var readerDefaultFontSize = 18f
     private var readerDefaultLineHeight = 1.45f
@@ -199,6 +217,78 @@ object DesktopOverlayManager {
 
     private fun maxTextHeight(app: Context): Int =
         min((screenHeight * 0.42f).toInt(), dp(app, 300f)).coerceAtLeast(dp(app, 140f))
+
+    private fun minOverlayWidth(app: Context): Int = dp(app, 200f)
+
+    private fun effectiveWidth(app: Context): Int {
+        val maxW = max(minOverlayWidth(app), screenWidth - dp(app, 4f))
+        return if (customWidthPx > 0) {
+            customWidthPx.coerceIn(minOverlayWidth(app), maxW)
+        } else {
+            overlayWidth(app)
+        }
+    }
+
+    /**
+     * 根据当前屏幕方向、是否展开设置面板以及用户自定义尺寸，统一更新正文区与设置面板高度。
+     * 设置面板放在可滚动容器里并限制最大高度，横屏时底部的「收起 / 固定位置 / 退出」始终可见。
+     */
+    private fun applyLayoutSizing(app: Context) {
+        val scroller = scrollView ?: return
+        val baseTextH = if (customTextHeightPx > 0) customTextHeightPx else maxTextHeight(app)
+        if (fixed) {
+            scroller.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                maxTextHeight(app),
+            )
+            settingsScroll?.visibility = View.GONE
+            return
+        }
+        val chromeDp = 180f
+        val avail = (screenHeight - dp(app, chromeDp)).coerceAtLeast(dp(app, 180f))
+        if (settingsVisible) {
+            val minText = dp(app, 100f)
+            val desiredPanel = dp(app, 215f)
+            val panelH = desiredPanel.coerceAtMost((avail - minText).coerceAtLeast(dp(app, 88f)))
+                .coerceAtLeast(dp(app, 88f))
+            val textH = (avail - panelH).coerceIn(dp(app, 80f), max(dp(app, 80f), baseTextH))
+            scroller.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                textH,
+            )
+            settingsScroll?.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                panelH,
+            )
+            settingsScroll?.visibility = View.VISIBLE
+        } else {
+            val textH = baseTextH.coerceIn(dp(app, 80f), max(dp(app, 80f), avail))
+            scroller.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                textH,
+            )
+            settingsScroll?.visibility = View.GONE
+            settingsScroll?.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+    }
+
+    private fun clampWindowToBounds(app: Context) {
+        if (!running) return
+        val wm = windowManager ?: return
+        val root = rootView ?: return
+        val p = windowParams ?: return
+        val rw = p.width.takeIf { it > 0 } ?: root.width
+        val rh = root.height.takeIf { it > 0 } ?: dp(app, 220f)
+        p.x = p.x.coerceIn(0, max(0, screenWidth - rw))
+        p.y = p.y.coerceIn(0, max(0, screenHeight - rh))
+        try {
+            wm.updateViewLayout(root, p)
+        } catch (_: Throwable) {
+        }
+    }
 
     private val streamRetryRunnable = object : Runnable {
         override fun run() {
@@ -327,9 +417,17 @@ object DesktopOverlayManager {
         controlsView = null
         lockBtn = null
         settingsPanel = null
+        settingsScroll = null
+        columnRoot = null
         settingsButton = null
         fontSizeLabel = null
         lineHeightLabel = null
+        opacitySeek = null
+        opacityLabel = null
+        resizeHandle = null
+        settingsVisible = false
+        customWidthPx = 0
+        customTextHeightPx = 0
         weightNormalBtn = null
         weightBoldBtn = null
         colorSwatches.clear()
@@ -457,6 +555,7 @@ object DesktopOverlayManager {
         val savedLine = prefs.getFloat(KEY_LINE_HEIGHT, defLine)
         lineHeight = if (savedLine.isFinite()) savedLine.coerceIn(1.0f, 2.4f) else defLine
         textColor = prefs.getInt(KEY_TEXT_COLOR, Color.WHITE)
+        fontAlphaPercent = prefs.getInt(KEY_FONT_ALPHA, 100).coerceIn(0, 100)
         bold = prefs.getBoolean(KEY_BOLD, readerDefaultBold)
     }
 
@@ -465,6 +564,7 @@ object DesktopOverlayManager {
             .putFloat(KEY_FONT_SIZE, fontSize)
             .putFloat(KEY_LINE_HEIGHT, lineHeight)
             .putInt(KEY_TEXT_COLOR, textColor)
+            .putInt(KEY_FONT_ALPHA, fontAlphaPercent)
             .putBoolean(KEY_BOLD, bold)
             .apply()
     }
@@ -517,7 +617,8 @@ object DesktopOverlayManager {
         view.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSize)
         view.setLineSpacing(0f, lineHeight)
         view.setLetterSpacing(0.015f)
-        view.setTextColor(textColor)
+        val alpha = (Color.alpha(textColor) * fontAlphaPercent / 100).coerceIn(0, 255)
+        view.setTextColor(Color.argb(alpha, Color.red(textColor), Color.green(textColor), Color.blue(textColor)))
         applyTextShadow(view)
         view.setPadding(0, dp(app, 4f), 0, dp(app, 4f))
         view.includeFontPadding = false
@@ -747,10 +848,80 @@ object DesktopOverlayManager {
         return true
     }
 
+    /**
+     * 未固定时显示在右下角的缩放手柄：按住拖动即可同时改变悬浮窗宽度和正文可视高度。
+     */
+    private fun buildResizeHandle(app: Context): View {
+        val handle = TextView(app).apply {
+            text = "◢"
+            textSize = 18f
+            gravity = Gravity.BOTTOM or Gravity.END
+            setTextColor(Color.parseColor("#B8FFFFFF"))
+            includeFontPadding = false
+            setPadding(0, 0, dp(app, 2f), 0)
+            contentDescription = "拖动调整悬浮窗大小"
+            isClickable = true
+        }
+        handle.setOnTouchListener { v, event ->
+            if (fixed || hidden) return@setOnTouchListener false
+            val p = windowParams ?: return@setOnTouchListener false
+            val wm = windowManager ?: return@setOnTouchListener false
+            val root = rootView ?: return@setOnTouchListener false
+            val scroller = scrollView ?: return@setOnTouchListener false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    refreshScreenMetrics(app, wm)
+                    resizeStartX = event.rawX
+                    resizeStartY = event.rawY
+                    resizeStartWidth = p.width.takeIf { it > 0 } ?: root.width
+                    resizeStartHeight = (scroller.layoutParams?.height ?: maxTextHeight(app))
+                        .takeIf { it > 0 } ?: maxTextHeight(app)
+                    v.alpha = 0.55f
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    refreshScreenMetrics(app, wm)
+                    val dx = (event.rawX - resizeStartX).toInt()
+                    val dy = (event.rawY - resizeStartY).toInt()
+                    val minW = minOverlayWidth(app)
+                    val maxW = max(minW, screenWidth - p.x)
+                    val newW = (resizeStartWidth + dx).coerceIn(minW, maxW)
+                    val minH = dp(app, 80f)
+                    val panelReserve = if (settingsVisible) dp(app, 215f) else 0
+                    val maxH = (screenHeight - p.y - dp(app, 180f) - panelReserve).coerceAtLeast(minH)
+                    val newH = (resizeStartHeight + dy).coerceIn(minH, maxH)
+                    customWidthPx = newW
+                    customTextHeightPx = newH
+                    p.width = newW
+                    applyLayoutSizing(app)
+                    val estRootH = newH + dp(app, 180f) + panelReserve
+                    p.y = p.y.coerceIn(0, max(0, screenHeight - estRootH))
+                    root.requestLayout()
+                    try {
+                        wm.updateViewLayout(root, p)
+                    } catch (_: Throwable) {
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.alpha = 1f
+                    app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                        .putInt(KEY_OVERLAY_WIDTH, customWidthPx)
+                        .putInt(KEY_TEXT_HEIGHT, customTextHeightPx)
+                        .apply()
+                    prefsSavePosition(app, p.x, p.y)
+                    true
+                }
+                else -> false
+            }
+        }
+        return handle
+    }
+
     private fun buildSettingsPanel(app: Context): LinearLayout {
         val panel = LinearLayout(app).apply {
             orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
+            visibility = View.VISIBLE
             setPadding(0, dp(app, 6f), 0, dp(app, 2f))
         }
         val fontInfo = TextView(app).apply {
@@ -832,6 +1003,49 @@ object DesktopOverlayManager {
         }
         panel.addView(colorRow)
 
+        val opacityRow = LinearLayout(app).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(app, 5f), 0, 0)
+        }
+        val opacityTitle = TextView(app).apply {
+            text = "透明"
+            textSize = 12f
+            setTextColor(Color.parseColor("#D8FFFFFF"))
+        }
+        opacityRow.addView(opacityTitle, LinearLayout.LayoutParams(dp(app, 42f), LinearLayout.LayoutParams.WRAP_CONTENT))
+        opacitySeek = SeekBar(app).apply {
+            max = 100
+            progress = fontAlphaPercent
+            splitTrack = false
+            progressTintList = ColorStateList.valueOf(Color.parseColor("#4D8DFF"))
+            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#44FFFFFF"))
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    fontAlphaPercent = progress.coerceIn(0, 100)
+                    val appCtx = appContext ?: return
+                    saveStylePrefs(appCtx)
+                    applyCurrentStyleToAll()
+                }
+
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                }
+
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                }
+            })
+        }
+        opacityRow.addView(opacitySeek, LinearLayout.LayoutParams(0, dp(app, 32f), 1f))
+        opacityLabel = TextView(app).apply {
+            text = "$fontAlphaPercent%"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+        }
+        opacityRow.addView(opacityLabel, LinearLayout.LayoutParams(dp(app, 44f), LinearLayout.LayoutParams.WRAP_CONTENT))
+        panel.addView(opacityRow)
+
         val weightRow = LinearLayout(app).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -860,6 +1074,8 @@ object DesktopOverlayManager {
         val app = appContext ?: return
         fontSizeLabel?.text = fontSize.toInt().toString()
         lineHeightLabel?.text = String.format(java.util.Locale.US, "%.1f", lineHeight)
+        opacityLabel?.text = "$fontAlphaPercent%"
+        if (opacitySeek?.progress != fontAlphaPercent) opacitySeek?.progress = fontAlphaPercent
         styleChip(weightNormalBtn ?: return, !bold)
         styleChip(weightBoldBtn ?: return, bold)
         for ((color, swatch) in colorSwatches) {
@@ -913,6 +1129,7 @@ object DesktopOverlayManager {
         fontSize = readerDefaultFontSize.coerceIn(12f, 36f)
         lineHeight = readerDefaultLineHeight.coerceIn(1.0f, 2.4f)
         textColor = Color.WHITE
+        fontAlphaPercent = 100
         bold = readerDefaultBold
         saveStylePrefs(app)
         applyCurrentStyleToAll()
@@ -944,11 +1161,13 @@ object DesktopOverlayManager {
         val wm = app.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         windowManager = wm
         refreshScreenMetrics(app, wm)
-        val width = overlayWidth(app)
-        val textHeight = maxTextHeight(app)
+        val startupPrefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        customWidthPx = startupPrefs.getInt(KEY_OVERLAY_WIDTH, 0).coerceAtLeast(0)
+        customTextHeightPx = startupPrefs.getInt(KEY_TEXT_HEIGHT, 0).coerceAtLeast(0)
+        val width = effectiveWidth(app)
 
-        val root = LinearLayout(app).apply {
-            orientation = LinearLayout.VERTICAL
+        // 外层 FrameLayout 用于把缩放手柄叠放在右下角；内层 LinearLayout 保持原有纵向布局。
+        val windowRoot = FrameLayout(app).apply {
             setPadding(dp(app, 14f), dp(app, 10f), dp(app, 14f), dp(app, 10f))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#E61B1B1F"))
@@ -956,6 +1175,10 @@ object DesktopOverlayManager {
             }
             elevation = dp(app, 8f).toFloat()
         }
+        val root = LinearLayout(app).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        columnRoot = root
 
         val header = LinearLayout(app).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1027,7 +1250,7 @@ object DesktopOverlayManager {
             setTextColor(Color.parseColor("#A8FFFFFF"))
             maxLines = 2
             setPadding(0, dp(app, 4f), 0, dp(app, 4f))
-            text = "按住标题可拖动位置 · 固定后滑动阅读 · 双指长按1秒隐藏"
+            text = "按住标题拖动位置 · 拖动右下角 ◢ 调整大小 · 固定后滑动阅读 · 双指长按1秒隐藏"
         }
         infoView = info
 
@@ -1043,6 +1266,19 @@ object DesktopOverlayManager {
 
         val panel = buildSettingsPanel(app)
         settingsPanel = panel
+        val panelScroll = ScrollView(app).apply {
+            isVerticalScrollBarEnabled = true
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            visibility = View.GONE
+            addView(
+                panel,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        }
+        settingsScroll = panelScroll
 
         val controls = LinearLayout(app).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1054,9 +1290,11 @@ object DesktopOverlayManager {
         ) {
             if (fixed || hidden) return@makeActionButton
             settingsVisible = !settingsVisible
-            settingsPanel?.visibility = if (settingsVisible) View.VISIBLE else View.GONE
+            refreshScreenMetrics(app, wm)
+            applyLayoutSizing(app)
             settingsButton?.text = if (settingsVisible) "收起" else "设置"
-            root.requestLayout()
+            windowRoot.requestLayout()
+            windowRoot.post { clampWindowToBounds(app) }
         }
         settingsButton = settingsBtn
         val fixBtn = makeActionButton(
@@ -1084,11 +1322,24 @@ object DesktopOverlayManager {
         controlsView = controls
 
         root.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        root.addView(scroller, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, textHeight))
+        root.addView(scroller, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, maxTextHeight(app)))
         root.addView(hint, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         root.addView(info, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        root.addView(panel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        root.addView(panelScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         root.addView(controls, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        windowRoot.addView(
+            root,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+        val handle = buildResizeHandle(app)
+        resizeHandle = handle
+        windowRoot.addView(
+            handle,
+            FrameLayout.LayoutParams(dp(app, 30f), dp(app, 30f), Gravity.END or Gravity.BOTTOM),
+        )
 
         val params = WindowManager.LayoutParams(
             width,
@@ -1133,10 +1384,10 @@ object DesktopOverlayManager {
                     val dy = (event.rawY - dragStartY).toInt()
                     val winW = p.width.takeIf { it > 0 } ?: width
                     p.x = (dragOriginX + dx).coerceIn(0, max(0, screenWidth - winW))
-                    val maxY = max(0, screenHeight - (root.height.takeIf { it > 0 } ?: dp(app, 160f)))
+                    val maxY = max(0, screenHeight - (windowRoot.height.takeIf { it > 0 } ?: dp(app, 160f)))
                     p.y = (dragOriginY + dy).coerceIn(0, maxY)
                     try {
-                        wm.updateViewLayout(root, p)
+                        wm.updateViewLayout(windowRoot, p)
                     } catch (_: Throwable) {
                     }
                     true
@@ -1150,9 +1401,9 @@ object DesktopOverlayManager {
         }
         header.setOnTouchListener(dragListener)
 
-        rootView = root
+        rootView = windowRoot
         try {
-            wm.addView(root, params)
+            wm.addView(windowRoot, params)
         } catch (t: Throwable) {
             running = false
             fixed = false
@@ -1210,13 +1461,9 @@ object DesktopOverlayManager {
         val root = rootView ?: return
         val params = windowParams ?: return
         refreshScreenMetrics(app, wm)
-        val newWidth = overlayWidth(app)
+        val newWidth = effectiveWidth(app)
         params.width = newWidth
-        val maxH = maxTextHeight(app)
-        scrollView?.layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            maxH,
-        )
+        applyLayoutSizing(app)
         val rootH = root.height.takeIf { it > 0 } ?: dp(app, 220f)
         params.x = params.x.coerceIn(0, max(0, screenWidth - newWidth))
         params.y = params.y.coerceIn(0, max(0, screenHeight - rootH))
@@ -1226,32 +1473,29 @@ object DesktopOverlayManager {
         }
         cancelTwoFingerPress()
         root.requestLayout()
+        root.post { clampWindowToBounds(app) }
     }
 
     private fun applyModeVisual(app: Context) {
         val wm = windowManager ?: return
         val root = rootView ?: return
         val params = windowParams ?: return
-        val maxH = maxTextHeight(app)
-        val scroller = scrollView
 
         if (fixed) {
             // 固定后：除正文和锁定按钮外全部透明不可见，并允许手指滑动正文。
             root.setBackgroundColor(Color.TRANSPARENT)
             root.elevation = 0f
             root.setPadding(dp(app, 6f), dp(app, 4f), dp(app, 6f), dp(app, 4f))
+            columnRoot?.setPadding(0, 0, 0, 0)
             headerView?.visibility = View.VISIBLE
             (headerView as? LinearLayout)?.gravity = Gravity.END or Gravity.CENTER_VERTICAL
             titleView?.visibility = View.GONE
             lockBtn?.visibility = View.VISIBLE
             infoView?.visibility = View.GONE
-            settingsPanel?.visibility = View.GONE
+            settingsScroll?.visibility = View.GONE
             settingsButton?.text = "设置"
             controlsView?.visibility = View.GONE
-            scroller?.layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                maxH,
-            )
+            resizeHandle?.visibility = View.GONE
             params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
             params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         } else {
@@ -1261,26 +1505,28 @@ object DesktopOverlayManager {
             }
             root.elevation = dp(app, 8f).toFloat()
             root.setPadding(dp(app, 14f), dp(app, 10f), dp(app, 14f), dp(app, 10f))
+            // 底部留出缩放手柄的位置，避免手柄压住「退出」等按钮。
+            columnRoot?.setPadding(0, 0, 0, dp(app, 30f))
             headerView?.visibility = View.VISIBLE
             (headerView as? LinearLayout)?.gravity = Gravity.START or Gravity.CENTER_VERTICAL
             titleView?.visibility = View.VISIBLE
             lockBtn?.visibility = View.GONE
             infoView?.visibility = View.VISIBLE
-            settingsPanel?.visibility = if (settingsVisible) View.VISIBLE else View.GONE
+            settingsButton?.text = if (settingsVisible) "收起" else "设置"
             controlsView?.visibility = View.VISIBLE
-            scroller?.layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                maxH,
-            )
+            resizeHandle?.visibility = View.VISIBLE
             params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
             params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         }
         for (tv in chapterViews) applyTextShadow(tv)
+        applyLayoutSizing(app)
         updateLoadMoreHint()
+        root.requestLayout()
         try {
             wm.updateViewLayout(root, params)
         } catch (_: Throwable) {
         }
+        root.post { clampWindowToBounds(app) }
     }
 
     private fun canPostNotifications(app: Context): Boolean {
