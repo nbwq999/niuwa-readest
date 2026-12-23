@@ -6,6 +6,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { useEnv } from '@/context/EnvContext';
 import { useRouter } from 'next/navigation';
 import { useLibraryStore } from '@/store/libraryStore';
+import { useSettingsStore } from '@/store/settingsStore';
 import { navigateToReader } from '@/utils/nav';
 import { buildOnlineNovelBook, ensureOnlineNovelCover } from '@/services/niuwa/onlineNovelLibrary';
 import { onlineNovelHash } from '@/services/niuwa/onlineBookUrl';
@@ -155,6 +156,14 @@ export const OnlineNovelDetail: React.FC<{
         }
       }
       await useLibraryStore.getState().updateBooks(envConfig, [onlineBook]);
+      if (appService && !useSettingsStore.getState().settings?.globalReadSettings) {
+        try {
+          const settings = await appService.loadSettings();
+          useSettingsStore.getState().setSettings(settings);
+        } catch (err) {
+          console.warn('Failed to prepare reader settings before opening online novel:', err);
+        }
+      }
       onClose();
       setTimeout(() => {
         navigateToReader(router, [onlineBook.hash]);

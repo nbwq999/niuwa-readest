@@ -20,6 +20,7 @@ import NovelDownloadPanel from './NovelDownloadPanel';
 import { useNovelDownloads } from '@/services/niuwa/novelDownloadManager';
 import BookCover from '@/components/BookCover';
 import { useLibraryStore } from '@/store/libraryStore';
+import { useSettingsStore } from '@/store/settingsStore';
 import { useRouter } from 'next/navigation';
 import { navigateToReader } from '@/utils/nav';
 import { isOnlineNovelBook } from '@/services/niuwa/onlineBookUrl';
@@ -723,6 +724,8 @@ const HomeScreen: React.FC<HomeScreenProps> = ({ onImport }) => {
   const libraryBooks = useLibraryStore((state) => state.library);
   const libraryLoaded = useLibraryStore((state) => state.libraryLoaded);
   const setLibrary = useLibraryStore((state) => state.setLibrary);
+  const hasReadSettings = useSettingsStore((state) => !!state.settings.globalReadSettings);
+  const setSettings = useSettingsStore((state) => state.setSettings);
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<NovelSearchItem | null>(null);
   const [downloadPanelOpen, setDownloadPanelOpen] = useState(false);
@@ -740,22 +743,34 @@ const HomeScreen: React.FC<HomeScreenProps> = ({ onImport }) => {
     ? Math.max(safeAreaInsets?.top || 0, systemUIVisible ? statusBarHeight : 0)
     : 0;
 
-  // 冷启动直接进入首页时也要先加载书架，才能搜索书库藏书（含在线阅读）。
+  // 冷启动直接进入首页时也要先加载书架和阅读设置，否则进入阅读器时会被设置未就绪门控拦成空白页。
   useEffect(() => {
-    if (!appService || libraryLoaded) return;
+    if (!appService) return;
     let cancelled = false;
-    void appService
-      .loadLibraryBooks()
-      .then((books) => {
-        if (!cancelled) setLibrary(books);
-      })
-      .catch((err) => {
-        console.warn('Failed to load library for home search:', err);
-      });
+    if (!libraryLoaded) {
+      void appService
+        .loadLibraryBooks()
+        .then((books) => {
+          if (!cancelled) setLibrary(books);
+        })
+        .catch((err) => {
+          console.warn('Failed to load library for home search:', err);
+        });
+    }
+    if (!hasReadSettings) {
+      void appService
+        .loadSettings()
+        .then((settings) => {
+          if (!cancelled) setSettings(settings);
+        })
+        .catch((err) => {
+          console.warn('Failed to load settings for home reader:', err);
+        });
+    }
     return () => {
       cancelled = true;
     };
-  }, [appService, libraryLoaded, setLibrary]);
+  }, [appService, libraryLoaded, hasReadSettings, setLibrary, setSettings]);
 
   const searchQuery = query.trim();
   const shelfMatches = useMemo(() => {
