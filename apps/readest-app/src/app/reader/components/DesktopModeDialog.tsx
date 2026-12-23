@@ -22,7 +22,6 @@ const DesktopModeDialog: React.FC<DesktopModeDialogProps> = ({
   onStarted,
 }) => {
   const [overlayOk, setOverlayOk] = useState(false);
-  const [keyOk, setKeyOk] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
 
@@ -30,12 +29,10 @@ const DesktopModeDialog: React.FC<DesktopModeDialogProps> = ({
     const bridge = getDesktopOverlayBridge();
     if (!bridge) {
       setOverlayOk(false);
-      setKeyOk(false);
       return;
     }
     try {
       setOverlayOk(!!bridge.hasOverlayPermission());
-      setKeyOk(!!bridge.isAccessibilityEnabled());
     } catch (err) {
       setError(err instanceof Error ? err.message : '检测权限失败');
     }
@@ -67,10 +64,6 @@ const DesktopModeDialog: React.FC<DesktopModeDialogProps> = ({
     refreshPermissions();
     if (!bridge.hasOverlayPermission()) {
       setError('请先授权「显示在其他应用上层」悬浮窗权限');
-      return;
-    }
-    if (!bridge.isAccessibilityEnabled()) {
-      setError('请先开启「牛蛙小说按键翻页」无障碍服务，用于固定后用音量键翻页');
       return;
     }
     if (!content.trim()) {
@@ -119,7 +112,8 @@ const DesktopModeDialog: React.FC<DesktopModeDialogProps> = ({
             <span className='text-base font-bold'>桌面模式</span>
           </div>
           <p className='text-base-content/65 mt-2 text-xs leading-relaxed'>
-            把当前章节以桌面歌词式悬浮窗显示在桌面或其他应用上方。可拖动调整位置，固定后触摸会穿透到下方应用，不影响桌面和下方应用正常操作。
+            把当前章节以悬浮窗显示在桌面或其他应用上方。可拖动调整位置；固定后只保留正文和锁定按钮，手指上下滑动正文阅读。固定时长按悬浮窗
+            2 秒隐藏，长按隐藏前的位置 2 秒恢复。
           </p>
 
           <div className='mt-3 flex flex-col gap-2'>
@@ -144,29 +138,6 @@ const DesktopModeDialog: React.FC<DesktopModeDialogProps> = ({
                 </button>
               )}
             </div>
-
-            <div className='border-base-200 flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5'>
-              <div className='min-w-0'>
-                <div className='text-sm font-semibold'>按键翻页服务</div>
-                <div className='text-base-content/55 mt-0.5 text-[11px] leading-relaxed'>
-                  固定后触摸穿透，用音量+ 上一页、音量-
-                  下一页；在系统无障碍中开启「牛蛙小说按键翻页」
-                </div>
-              </div>
-              {keyOk ? (
-                <span className='text-success flex shrink-0 items-center gap-1 text-xs font-semibold'>
-                  <MdCheckCircle className='h-4 w-4' /> 已开启
-                </span>
-              ) : (
-                <button
-                  type='button'
-                  className='btn btn-primary btn-xs shrink-0'
-                  onClick={() => getDesktopOverlayBridge()?.openAccessibilitySettings()}
-                >
-                  去开启
-                </button>
-              )}
-            </div>
           </div>
 
           {error && (
@@ -177,7 +148,7 @@ const DesktopModeDialog: React.FC<DesktopModeDialogProps> = ({
           )}
 
           <div className='text-base-content/45 mt-2 text-[10px]'>
-            尚未申请系统权限？授权或开启服务后返回本页，状态会自动更新；也可以点击
+            尚未授权？开启悬浮窗权限后返回本页，状态会自动更新；也可以点击
             <button
               type='button'
               className='text-primary mx-1 underline'
@@ -194,7 +165,7 @@ const DesktopModeDialog: React.FC<DesktopModeDialogProps> = ({
             <button
               type='button'
               className='btn btn-primary btn-sm'
-              disabled={!overlayOk || !keyOk || starting || !content.trim()}
+              disabled={!overlayOk || starting || !content.trim()}
               onClick={handleStart}
             >
               {starting ? '正在开启…' : '开始桌面模式'}

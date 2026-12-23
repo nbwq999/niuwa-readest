@@ -12,18 +12,6 @@ mkdir -p "$GEN/app/libs" "$GEN/app/keystore"
 cp "$NIUWA/novelcore.aar" "$GEN/app/libs/novelcore.aar"
 cp "$NIUWA/NovelBridge.kt" "$GEN/app/src/main/java/com/bilingify/readest/NovelBridge.kt"
 cp "$NIUWA/DesktopReaderOverlay.kt" "$GEN/app/src/main/java/com/bilingify/readest/DesktopReaderOverlay.kt"
-mkdir -p "$GEN/app/src/main/res/xml"
-cat > "$GEN/app/src/main/res/xml/niuwa_accessibility_service.xml" <<'XML'
-<?xml version="1.0" encoding="utf-8"?>
-<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagDefault|flagRequestFilterKeyEvents"
-    android:canRequestFilterKeyEvents="true"
-    android:canRetrieveWindowContent="false"
-    android:description="@string/niuwa_accessibility_desc"
-    android:notificationTimeout="100" />
-XML
-
 
 # 生成临时签名 keystore（CI 用，不依赖外部密钥）
 KS="$GEN/app/keystore/niuwa.jks"
@@ -67,8 +55,6 @@ open(p, 'w', encoding='utf-8').write(s)
 
 sp = os.path.join(gen, 'app/src/main/res/values/strings.xml')
 ss = open(sp, encoding='utf-8').read().replace('"Readest"', '"牛蛙小说"')
-if 'niuwa_accessibility_desc' not in ss:
-    ss = ss.replace('</resources>', '    <string name="niuwa_accessibility_desc">用于桌面模式固定悬浮窗后，通过音量上/下键翻页</string>\n</resources>', 1)
 open(sp, 'w', encoding='utf-8').write(ss)
 
 # ---------- 保留官方 MainActivity，只做增量修补 ----------
