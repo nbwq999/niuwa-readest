@@ -889,7 +889,7 @@ object DesktopOverlayManager {
         return nm.areNotificationsEnabled()
     }
 
-    private fun showHiddenNotification(app: Context) {
+    private fun showHiddenNotification(app: Context): Boolean {
         try {
             val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val channel = NotificationChannel(
@@ -917,7 +917,9 @@ object DesktopOverlayManager {
                 .addAction(Notification.Action.Builder(actionIcon, "恢复悬浮窗", restorePi).build())
                 .addAction(Notification.Action.Builder(actionIcon, "退出桌面模式", stopPi).build())
             nm.notify(NOTIFICATION_ID, builder.build())
+            return true
         } catch (_: Throwable) {
+            return false
         }
     }
 
@@ -939,6 +941,10 @@ object DesktopOverlayManager {
             Toast.makeText(app, "请先允许牛蛙小说发送通知，隐藏后才能从通知栏恢复悬浮窗", Toast.LENGTH_LONG).show()
             return
         }
+        if (!showHiddenNotification(app)) {
+            Toast.makeText(app, "无法创建恢复通知，已取消隐藏；请检查通知权限后重试", Toast.LENGTH_LONG).show()
+            return
+        }
         savedScrollY = scrollView?.scrollY ?: savedScrollY
         cancelLongPress(scrollView)
         prefsSavePosition(app, params.x, params.y)
@@ -952,7 +958,6 @@ object DesktopOverlayManager {
             wm.updateViewLayout(root, params)
         } catch (_: Throwable) {
         }
-        showHiddenNotification(app)
         Toast.makeText(app, "已隐藏悬浮窗，可从通知栏点「恢复悬浮窗」恢复", Toast.LENGTH_SHORT).show()
     }
 
@@ -995,15 +1000,22 @@ class NiuwaOverlayActionReceiver : BroadcastReceiver() {
 class NovelOverlayBridge(context: Context) {
     private val appContext: Context = context.applicationContext
     private val hostContext: Context? = context
+    private val bridgeHandler = Handler(Looper.getMainLooper())
 
     private fun requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT < 33) return
         try {
             if (appContext.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                (hostContext as? Activity)?.requestPermissions(
-                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                    9102,
-                )
+                val activity = hostContext as? Activity ?: return
+                bridgeHandler.post {
+                    try {
+                        activity.requestPermissions(
+                            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                            9102,
+                        )
+                    } catch (_: Throwable) {
+                    }
+                }
             }
         } catch (_: Throwable) {
         }
