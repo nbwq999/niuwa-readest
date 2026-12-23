@@ -15,10 +15,8 @@ import { useAutoFocus } from '@/hooks/useAutoFocus';
 import { useSettingsStore } from '@/store/settingsStore';
 import { isAbsBookOrphaned, useABSServerStore } from '@/store/absServerStore';
 import { useLibraryStore } from '@/store/libraryStore';
-import {
-  buildOnlineNovelTxtFile,
-  migrateLegacyOnlineShelf,
-} from '@/services/niuwa/onlineNovelLibrary';
+import { migrateLegacyOnlineShelf } from '@/services/niuwa/onlineNovelLibrary';
+import { enqueueNovelDownload } from '@/services/niuwa/novelDownloadManager';
 import { isOnlineNovelBook } from '@/services/niuwa/onlineBookUrl';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useMedianPageDurationsSecs } from '@/hooks/useMedianPageDurationSecs';
@@ -1011,35 +1009,14 @@ const Bookshelf: React.FC<BookshelfProps> = ({
           timeout: 2500,
         });
       } else {
+        for (const onlineBook of onlineBooks) {
+          enqueueNovelDownload(onlineBook, handleImportOnlineBook);
+        }
         eventDispatcher.dispatch('toast', {
           type: 'info',
-          message: `正在下载 ${onlineBooks.length} 本在线小说到书库…`,
-          timeout: 2500,
+          message: `已加入下载队列 ${onlineBooks.length} 本，点搜索栏右侧下载图标查看进度`,
+          timeout: 3000,
         });
-        let failedOnline = 0;
-        for (const onlineBook of onlineBooks) {
-          try {
-            const file = await buildOnlineNovelTxtFile(onlineBook);
-            const ok = await handleImportOnlineBook(file);
-            if (!ok) failedOnline++;
-          } catch (err) {
-            console.warn('Failed to download online novel:', onlineBook.title, err);
-            failedOnline++;
-          }
-        }
-        if (failedOnline > 0) {
-          eventDispatcher.dispatch('toast', {
-            type: 'error',
-            message: `有 ${failedOnline} 本在线小说下载失败`,
-            timeout: 3000,
-          });
-        } else {
-          eventDispatcher.dispatch('toast', {
-            type: 'success',
-            message: `已下载 ${onlineBooks.length} 本到书库，可离线阅读`,
-            timeout: 3000,
-          });
-        }
       }
     }
     // The library page owns the premium gate (useAbsOfflineDownload).

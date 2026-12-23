@@ -145,13 +145,23 @@ const chapterHeading = (index: number, title: string): string => {
   return `第${chineseNumber(index + 1)}章 ${t || '未命名'}`;
 };
 
+export interface NovelDownloadControl {
+  isCancelled?: () => boolean;
+  isPaused?: () => boolean;
+  waitIfPaused?: () => Promise<void>;
+}
+
+const NOVEL_DOWNLOAD_CANCELLED = 'NIUWA_NOVEL_DOWNLOAD_CANCELLED';
+
 /**
  * 把在线阅读书的全本抓取成一个 TXT 文件，用于批量「下载」到本地书库离线阅读。
  * 6 路并发抓章节，失败章节写入提示占位，不中断整本下载。
+ * 支持通过 control 实时暂停、继续和取消。
  */
 export const buildOnlineNovelTxtFile = async (
   book: Book,
   onProgress?: (done: number, total: number) => void,
+  control?: NovelDownloadControl,
 ): Promise<File> => {
   const ref = parseOnlineNovelUrl(book.url || '');
   const id = onlineBookId(ref.key, ref.bookId);
@@ -183,11 +193,17 @@ export const buildOnlineNovelTxtFile = async (
   }
   const chapters = record.chapters;
   if (!chapters.length) throw new Error('该书籍没有可下载的章节');
+  if (control?.isCancelled?.()) throw new Error(NOVEL_DOWNLOAD_CANCELLED);
   const texts = new Array<string>(chapters.length).fill('');
   let cursor = 0;
   let finished = 0;
   const worker = async () => {
     while (true) {
+      if (control?.isCancelled?.()) return;
+      if (control?.isPaused?.()) {
+        await control.waitIfPaused?.();
+        continue;
+      }
       const i = cursor++;
       if (i >= chapters.length) return;
       const ch = chapters[i]!;
@@ -206,6 +222,7 @@ export const buildOnlineNovelTxtFile = async (
     }
   };
   await Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]);
+  if (control?.isCancelled?.()) throw new Error(NOVEL_DOWNLOAD_CANCELLED);
   const title = record.title || book.title;
   const author = record.author || book.author || '';
   const body = `${title}\n作者：${author || '佚名'}\n来源：${record.sourceName || '网络书源'}\n\n${texts.join('\n')}`;

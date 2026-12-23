@@ -2,7 +2,7 @@ import clsx from 'clsx';
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { useMediaQuery } from 'react-responsive';
 import { FaChevronDown, FaSearch } from 'react-icons/fa';
-import { MdClose, MdHistory, MdManageSearch } from 'react-icons/md';
+import { MdClose, MdDownload, MdHistory, MdManageSearch } from 'react-icons/md';
 import { PiPlus } from 'react-icons/pi';
 import { PiSelectionAll, PiSelectionAllFill } from 'react-icons/pi';
 import { PiDotsThreeCircle } from 'react-icons/pi';
@@ -32,6 +32,8 @@ import SettingsMenu from './SettingsMenu';
 import ImportMenu from './ImportMenu';
 import LibrarySearchOptionsMenu from './LibrarySearchOptionsMenu';
 import ViewMenu from './ViewMenu';
+import NovelDownloadPanel from './NovelDownloadPanel';
+import { useNovelDownloads } from '@/services/niuwa/novelDownloadManager';
 
 interface LibraryHeaderProps {
   isSelectMode: boolean;
@@ -99,6 +101,15 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
   const historyRef = useRef<HTMLDivElement>(null);
   const historyId = useId();
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [downloadPanelOpen, setDownloadPanelOpen] = useState(false);
+  const downloadRecords = useNovelDownloads();
+  const activeDownloadCount = downloadRecords.filter(
+    (record) =>
+      record.status === 'queued' ||
+      record.status === 'downloading' ||
+      record.status === 'paused' ||
+      record.status === 'importing',
+  ).length;
   const [searchHistory, setSearchHistory] = useState<string[]>([]);
   const matchingHistory = searchHistory.filter((term) =>
     term.toLocaleLowerCase().includes(searchQuery.trim().toLocaleLowerCase()),
@@ -249,10 +260,10 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
                 searchTarget === 'text'
                   ? 'pe-20'
                   : searchQuery
-                    ? 'pe-40 max-[361px]:pe-28'
+                    ? 'pe-[11.5rem] max-[361px]:pe-[10.5rem]'
                     : isPhone
-                      ? 'pe-30'
-                      : 'pe-32',
+                      ? 'pe-[10rem]'
+                      : 'pe-[10.5rem]',
                 'bg-base-300/45 border-0',
                 'font-sans text-sm font-light',
                 'placeholder:text-base-content/50 truncate',
@@ -289,7 +300,7 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
           <div
             className={clsx(
               'text-base-content/50 absolute flex items-center gap-1',
-              searchTarget === 'text' ? 'end-14' : 'end-7',
+              searchTarget === 'text' ? 'end-14' : 'end-12',
             )}
           >
             {searchQuery && (
@@ -347,6 +358,22 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
               </>
             )}
           </div>
+          {searchTarget !== 'text' && (
+            <button
+              type='button'
+              onClick={() => setDownloadPanelOpen(true)}
+              aria-label='小说下载进度与记录'
+              title='小说下载进度与记录'
+              className='exclude-title-bar-mousedown text-base-content/60 hover:text-base-content absolute end-1 z-20 flex h-8 w-8 items-center justify-center rounded-full transition-colors'
+            >
+              <MdDownload className='h-[18px] w-[18px]' />
+              {activeDownloadCount > 0 && (
+                <span className='bg-primary text-primary-content absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9px] font-bold leading-none'>
+                  {activeDownloadCount > 99 ? '99+' : activeDownloadCount}
+                </span>
+              )}
+            </button>
+          )}
           {showHistory && (
             <div
               ref={historyRef}
@@ -474,6 +501,7 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
           </div>
         )}
       </div>
+      <NovelDownloadPanel open={downloadPanelOpen} onClose={() => setDownloadPanelOpen(false)} />
     </div>
   );
 };
