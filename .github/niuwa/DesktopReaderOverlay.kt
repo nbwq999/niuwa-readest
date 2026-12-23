@@ -240,7 +240,7 @@ object DesktopOverlayManager {
         }
     }
 
-    private fun showWindow(app: Context, startFixed: Boolean, text: String) {
+    private fun showWindow(app: Context, startFixed: Boolean, bodyText: String) {
         if (!running) return
         removeAllWindows()
         val wm = app.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -267,7 +267,7 @@ object DesktopOverlayManager {
         }
         headerView = header
         val title = TextView(app).apply {
-            text = "《$bookTitle》"
+            this.text = "《$bookTitle》"
             textSize = 13f
             setTextColor(Color.parseColor("#FFD6D6DA"))
             maxLines = 1
@@ -302,14 +302,14 @@ object DesktopOverlayManager {
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
             clipToPadding = false
-            fillViewport = false
+            isFillViewport = false
         }
         val textView = TextView(app).apply {
             textSize = 15.5f
             setTextColor(Color.WHITE)
             setLineSpacing(0f, 1.32f)
             includeFontPadding = false
-            text = text
+            this.text = bodyText
             setPadding(0, dp(app, 8f), 0, dp(app, 8f))
         }
         scroller.addView(textView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
