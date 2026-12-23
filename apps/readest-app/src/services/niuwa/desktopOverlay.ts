@@ -1,3 +1,5 @@
+import { isOnlineNovelUrl, parseOnlineNovelUrl } from './onlineBookUrl';
+
 export interface NovelOverlayNative {
   hasOverlayPermission(): boolean;
   openOverlaySettings(): void;
@@ -26,6 +28,7 @@ export interface DesktopReaderExtract {
   text: string;
   chapters: string[];
   streaming?: boolean;
+  online?: { key: string; bookId: string; startIndex: number };
 }
 
 export const getDesktopOverlayBridge = (): NovelOverlayNative | null => {
@@ -144,6 +147,9 @@ interface PendingChapterStream {
 
 let pendingStream: PendingChapterStream | null = null;
 let streamTimer: number | null = null;
+let streamTick: (() => void) | null = null;
+let earlyNeedMore = false;
+let onlineActive = false;
 
 const stopStreamTimer = () => {
   if (streamTimer !== null) {
@@ -153,14 +159,35 @@ const stopStreamTimer = () => {
 };
 
 /**
+ * 在调用原生 start 之前先绑好续章回调，避免悬浮窗刚创建就滚动到底时请求丢失。
+ * 在线书籍由原生直接按目录抓取下一章，不依赖 WebView 定时器（退到后台时定时器会被系统冻结）。
+ */
+export const prepareDesktopChapterStream = () => {
+  if (typeof window === 'undefined') return;
+  const w = window as unknown as { __niuwaOverlayNeedMore?: () => void };
+  if (onlineActive || !pendingStream) {
+    w.__niuwaOverlayNeedMore = undefined;
+    return;
+  }
+  w.__niuwaOverlayNeedMore = () => {
+    if (streamTick) {
+      streamTick();
+    } else {
+      earlyNeedMore = true;
+    }
+  };
+};
+
+/**
  * 桌面悬浮窗按需拉取后续章节：开始桌面模式时只取当前章，之后悬浮窗滚到末尾时
  * 再分批读取后续章节并追加，避免一次性把整本大书通过 JS 桥传给原生导致卡死或崩溃，
  * 在线阅读书籍也不会在打开时预下载全本。
  */
 export const startDesktopChapterStream = (bridge: NovelOverlayNative) => {
   stopStreamTimer();
+  streamTick = null;
   const state = pendingStream;
-  if (!state) return;
+  if (!state || onlineActive) return;
   if (
     typeof bridge.appendChapters !== 'function' ||
     typeof bridge.needsMoreChapters !== 'function'
@@ -223,13 +250,20 @@ export const startDesktopChapterStream = (bridge: NovelOverlayNative) => {
       state.busy = false;
     }
   };
-  // 原生悬浮窗滚到末尾时会直接调用这个全局函数立即请求下一批，
-  // 即使 App 退到后台、WebView 定时器被系统限频也能及时续章。
+  // 原生悬浮窗滚到末尾时会直接调用这个全局函数立即请求下一批。
+  streamTick = () => {
+    void tick();
+  };
   (window as unknown as { __niuwaOverlayNeedMore?: () => void }).__niuwaOverlayNeedMore = () => {
     void tick();
   };
   streamTimer = window.setInterval(() => void tick(), 700);
-  void tick();
+  if (earlyNeedMore) {
+    earlyNeedMore = false;
+    void tick();
+  } else {
+    void tick();
+  }
 };
 
 const MAX_BRIDGE_TEXT_CHARS = 120000;
@@ -238,8 +272,14 @@ const MAX_BRIDGE_TEXT_CHARS = 120000;
  * 从 Readest 的书籍文档提取当前章正文；后续章节由原生悬浮窗滚动到底时按需拉取。
  * 只传递当前章，避免整本大书一次性跨 JS 桥传输。
  */
-export const extractDesktopReaderText = async (view: unknown): Promise<DesktopReaderExtract> => {
+export const extractDesktopReaderText = async (
+  view: unknown,
+  options?: { bookUrl?: string },
+): Promise<DesktopReaderExtract> => {
   pendingStream = null;
+  onlineActive = false;
+  streamTick = null;
+  earlyNeedMore = false;
   if (typeof window !== 'undefined') {
     (window as unknown as { __niuwaOverlayNeedMore?: () => void }).__niuwaOverlayNeedMore =
       undefined;
@@ -247,10 +287,10 @@ export const extractDesktopReaderText = async (view: unknown): Promise<DesktopRe
   try {
     const v = view as
       | {
-          book?: { sections?: Array<Record<string, unknown>> };
+          book?: { url?: string; sections?: Array<Record<string, unknown>> };
           renderer?: {
             primaryIndex?: number;
-            book?: { sections?: Array<Record<string, unknown>> };
+            book?: { url?: string; sections?: Array<Record<string, unknown>> };
             getContents?: () => Array<{ index?: number; doc?: Document }>;
           };
         }
@@ -282,6 +322,21 @@ export const extractDesktopReaderText = async (view: unknown): Promise<DesktopRe
 
     const nextIndex = primary + 1;
     const hasMore = sections.length > nextIndex;
+    const bookUrl = options?.bookUrl || book?.url;
+    if (hasMore && isOnlineNovelUrl(bookUrl)) {
+      try {
+        const ref = parseOnlineNovelUrl(bookUrl!);
+        onlineActive = true;
+        return {
+          text: initial,
+          chapters: [initial],
+          streaming: true,
+          online: { key: ref.key, bookId: ref.bookId, startIndex: primary },
+        };
+      } catch {
+        onlineActive = false;
+      }
+    }
     if (hasMore) {
       pendingStream = {
         sections,

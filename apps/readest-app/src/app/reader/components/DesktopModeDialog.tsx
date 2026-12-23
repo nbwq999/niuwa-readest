@@ -7,6 +7,7 @@ import { eventDispatcher } from '@/utils/event';
 import type { DesktopOverlayFont } from '@/services/niuwa/desktopOverlay';
 import {
   getDesktopOverlayBridge,
+  prepareDesktopChapterStream,
   startDesktopChapterStream,
 } from '@/services/niuwa/desktopOverlay';
 
@@ -16,6 +17,9 @@ interface DesktopModeDialogProps {
   content: string;
   chapters?: string[];
   streaming?: boolean;
+  onlineKey?: string;
+  onlineBookId?: string;
+  onlineStartIndex?: number;
   font?: DesktopOverlayFont;
   onClose: () => void;
   onStarted?: () => void;
@@ -27,6 +31,9 @@ const DesktopModeDialog: React.FC<DesktopModeDialogProps> = ({
   content,
   chapters,
   streaming,
+  onlineKey,
+  onlineBookId,
+  onlineStartIndex,
   font,
   onClose,
   onStarted,
@@ -84,8 +91,18 @@ const DesktopModeDialog: React.FC<DesktopModeDialogProps> = ({
     setStarting(true);
     setError(null);
     try {
+      prepareDesktopChapterStream();
       const result = bridge.start(
-        JSON.stringify({ title, content, chapters: chapterList, streaming: !!streaming, font }),
+        JSON.stringify({
+          title,
+          content,
+          chapters: chapterList,
+          streaming: !!streaming,
+          onlineKey: onlineKey || '',
+          onlineBookId: onlineBookId || '',
+          onlineStartIndex: onlineStartIndex ?? 0,
+          font,
+        }),
       );
       if (result === 'ok') {
         startDesktopChapterStream(bridge);
@@ -126,8 +143,8 @@ const DesktopModeDialog: React.FC<DesktopModeDialogProps> = ({
             <span className='text-base font-bold'>桌面模式</span>
           </div>
           <p className='text-base-content/65 mt-2 text-xs leading-relaxed'>
-            把整本小说以悬浮窗显示在桌面或其他应用上方，可拖动调整位置。固定前点击「设置」可调整字号、行距、字色和粗细，字体跟随阅读器当前字体；固定后只保留正文和锁定按钮，手指上下滑动可连续阅读全书。固定时长按悬浮窗
-            2 秒隐藏，隐藏后完全透明且不拦截触摸，可从通知栏点「恢复悬浮窗」恢复。
+            把整本小说以悬浮窗显示在桌面或其他应用上方，可拖动调整位置。固定前点击「设置」可调整字号、行距、字色和粗细，字体跟随阅读器当前字体；固定后只保留正文和锁定按钮，手指上下滑动可连续阅读全书。固定后双指在悬浮窗上
+            长按 1 秒隐藏，隐藏后完全透明且不拦截触摸，可从通知栏点「恢复悬浮窗」恢复。
           </p>
 
           <div className='mt-3 flex flex-col gap-2'>

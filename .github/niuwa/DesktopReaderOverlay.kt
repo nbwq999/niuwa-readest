@@ -7,8 +7,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -34,6 +36,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.doubao.gonovel.mobile.Mobile
 import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.max
@@ -48,7 +51,7 @@ object NiuwaWebHost {
  * 牛蛙小说桌面模式：把整本小说做成可滚动悬浮窗。
  * 未固定：半透明卡片，可拖动标题移动位置，可打开设置调整字号/行距/字色/粗细，按钮「设置 / 固定位置 / 退出」。
  * 固定后：只显示正文和一个锁定按钮，其余全部透明不可见；手指上下滑动连续滚动全书（分章懒加载）。
- * 长按悬浮窗 2 秒隐藏：隐藏后窗口完全透明且不接收触摸，不影响桌面和其他应用操作；
+ * 固定后双指在悬浮窗上长按 1 秒隐藏：隐藏后窗口完全透明且不接收触摸，不影响桌面和其他应用操作；
  * 通过通知栏「恢复悬浮窗」恢复，保留原滚动位置。
  */
 object DesktopOverlayManager {
@@ -59,7 +62,7 @@ object DesktopOverlayManager {
     private const val KEY_LINE_HEIGHT = "line_height"
     private const val KEY_TEXT_COLOR = "text_color"
     private const val KEY_BOLD = "bold"
-    private const val LONG_PRESS_MS = 2000L
+    private const val TWO_FINGER_PRESS_MS = 1000L
     private const val CHANNEL_ID = "niuwa_desktop_overlay"
     private const val NOTIFICATION_ID = 8848
     const val ACTION_RESTORE = "com.bilingify.readest.NIUWA_RESTORE_OVERLAY"
@@ -108,7 +111,11 @@ object DesktopOverlayManager {
     private var chapters = mutableListOf<String>()
     private var loadedChapters = 0
     private var isAppending = false
+
+    @Volatile
     private var awaitingMore = false
+
+    @Volatile
     private var streamDone = true
     private var settingsVisible = false
     private var bookTitle = ""
@@ -117,6 +124,28 @@ object DesktopOverlayManager {
     private var dragStartY = 0f
     private var dragOriginX = 0
     private var dragOriginY = 0
+    private var screenWidth = 1080
+    private var screenHeight = 1920
+    private var configCallbacks: ComponentCallbacks? = null
+    private var twoFingerRunnable: Runnable? = null
+    private var twoFingerActive = false
+    private var twoFingerDownX = 0f
+    private var twoFingerDownY = 0f
+
+    // 在线阅读书籍由原生直接抓取下一章，不依赖退到后台后会被系统冻结的 WebView 定时器。
+    private var onlineMode = false
+    private var onlineKey = ""
+    private var onlineBookId = ""
+    private var onlineNextIndex = 0
+    @Volatile
+    private var onlineChapterRefs: List<JSONObject>? = null
+    @Volatile
+    private var onlineFetching = false
+    @Volatile
+    private var onlineDone = false
+    private var onlineAttempt = 0
+    @Volatile
+    private var onlineSession = 0
 
     // 排版设置（字号/行距/字色/粗细可在悬浮窗设置面板调整；字体始终跟随阅读器当前字体）
     private var fontSize = 18f
@@ -147,6 +176,38 @@ object DesktopOverlayManager {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
+    private fun refreshScreenMetrics(app: Context, wm: WindowManager) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bounds = wm.currentWindowMetrics.bounds
+                screenWidth = bounds.width().coerceAtLeast(1)
+                screenHeight = bounds.height().coerceAtLeast(1)
+            } else {
+                val dm = app.resources.displayMetrics
+                screenWidth = dm.widthPixels.coerceAtLeast(1)
+                screenHeight = dm.heightPixels.coerceAtLeast(1)
+            }
+        } catch (_: Throwable) {
+            val dm = app.resources.displayMetrics
+            screenWidth = dm.widthPixels.coerceAtLeast(1)
+            screenHeight = dm.heightPixels.coerceAtLeast(1)
+        }
+    }
+
+    private fun overlayWidth(app: Context): Int =
+        min((min(screenWidth, screenHeight) * 0.86f).toInt(), dp(app, 360f))
+
+    private fun maxTextHeight(app: Context): Int =
+        min((screenHeight * 0.42f).toInt(), dp(app, 300f)).coerceAtLeast(dp(app, 140f))
+
+    private val streamRetryRunnable = object : Runnable {
+        override fun run() {
+            if (!running || hidden || !awaitingMore || onlineMode || streamDone) return
+            requestJsMoreChapters()
+            mainHandler.postDelayed(this, 1200L)
+        }
+    }
+
     fun start(context: Context, payload: String): String {
         val app = context.applicationContext
         appContext = app
@@ -155,11 +216,17 @@ object DesktopOverlayManager {
         val content: String
         val parsedChapters = mutableListOf<String>()
         var streamRequested = false
+        var parsedOnlineKey = ""
+        var parsedOnlineBookId = ""
+        var parsedOnlineStart = 0
         try {
             val obj = JSONObject(payload)
             title = obj.optString("title", "").trim().ifBlank { "牛蛙小说" }
             content = obj.optString("content", "").trim()
             streamRequested = obj.optBoolean("streaming", false)
+            parsedOnlineKey = obj.optString("onlineKey", "").trim()
+            parsedOnlineBookId = obj.optString("onlineBookId", "").trim()
+            parsedOnlineStart = obj.optInt("onlineStartIndex", 0).coerceAtLeast(0)
             val chapterArray = obj.optJSONArray("chapters")
             if (chapterArray != null) {
                 for (i in 0 until chapterArray.length()) {
@@ -194,6 +261,15 @@ object DesktopOverlayManager {
         loadedChapters = 0
         awaitingMore = false
         streamDone = !streamRequested
+        onlineSession++
+        onlineMode = parsedOnlineKey.isNotEmpty() && parsedOnlineBookId.isNotEmpty()
+        onlineKey = parsedOnlineKey
+        onlineBookId = parsedOnlineBookId
+        onlineNextIndex = parsedOnlineStart + 1
+        onlineChapterRefs = null
+        onlineFetching = false
+        onlineDone = false
+        onlineAttempt = 0
         mainHandler.post { showWindow(app, false) }
         return "ok"
     }
@@ -210,6 +286,9 @@ object DesktopOverlayManager {
         running = false
         fixed = false
         hidden = false
+        onlineSession++
+        cancelTwoFingerPress()
+        mainHandler.removeCallbacks(streamRetryRunnable)
         if (app != null) cancelHiddenNotification(app)
         mainHandler.post { removeAllWindows() }
     }
@@ -226,6 +305,15 @@ object DesktopOverlayManager {
             } catch (_: Throwable) {
             }
         }
+        configCallbacks?.let { cb ->
+            try {
+                appContext?.unregisterComponentCallbacks(cb)
+            } catch (_: Throwable) {
+            }
+        }
+        configCallbacks = null
+        cancelTwoFingerPress()
+        mainHandler.removeCallbacks(streamRetryRunnable)
         rootView = null
         windowManager = null
         windowParams = null
@@ -247,6 +335,8 @@ object DesktopOverlayManager {
         colorSwatches.clear()
         chapterViews.clear()
         awaitingMore = false
+        onlineChapterRefs = null
+        onlineFetching = false
     }
 
     private fun makeActionButton(
@@ -295,35 +385,56 @@ object DesktopOverlayManager {
         view.setTextColor(if (selected) Color.parseColor("#8AB4FF") else Color.parseColor("#E6FFFFFF"))
     }
 
-    private fun cancelLongPress(view: View?) {
-        view?.tag?.let { mainHandler.removeCallbacks(it as Runnable) }
-        view?.tag = null
+    private fun cancelTwoFingerPress() {
+        twoFingerRunnable?.let { mainHandler.removeCallbacks(it) }
+        twoFingerRunnable = null
+        twoFingerActive = false
     }
 
-    private fun attachLongPress(view: View, action: () -> Unit) {
-        val context = view.context
-        val slop = ViewConfiguration.get(context).scaledTouchSlop
-        var downX = 0f
-        var downY = 0f
-        view.setOnTouchListener { v, event ->
+    /**
+     * 固定状态下双指按住悬浮窗 1 秒触发隐藏；单指滑动仍交还给 ScrollView 处理。
+     * 返回 false 不消费触摸事件，避免影响上下滚动。
+     */
+    private fun attachTwoFingerLongPress(view: View, action: () -> Unit) {
+        val slop = ViewConfiguration.get(view.context).scaledTouchSlop
+        view.setOnTouchListener { _, event ->
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    downX = event.rawX
-                    downY = event.rawY
-                    cancelLongPress(v)
-                    val runnable = Runnable {
-                        v.tag = null
-                        action()
+                MotionEvent.ACTION_DOWN -> cancelTwoFingerPress()
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    if (event.pointerCount >= 2 && fixed && !hidden && running && !twoFingerActive) {
+                        cancelTwoFingerPress()
+                        twoFingerActive = true
+                        twoFingerDownX = (event.getX(0) + event.getX(1)) / 2f
+                        twoFingerDownY = (event.getY(0) + event.getY(1)) / 2f
+                        val runnable = Runnable {
+                            twoFingerRunnable = null
+                            if (twoFingerActive && fixed && !hidden && running) {
+                                twoFingerActive = false
+                                action()
+                            }
+                        }
+                        twoFingerRunnable = runnable
+                        mainHandler.postDelayed(runnable, TWO_FINGER_PRESS_MS)
                     }
-                    v.tag = runnable
-                    mainHandler.postDelayed(runnable, LONG_PRESS_MS)
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (abs(event.rawX - downX) > slop || abs(event.rawY - downY) > slop) {
-                        cancelLongPress(v)
+                    if (twoFingerActive) {
+                        if (event.pointerCount < 2) {
+                            cancelTwoFingerPress()
+                        } else {
+                            val cx = (event.getX(0) + event.getX(1)) / 2f
+                            val cy = (event.getY(0) + event.getY(1)) / 2f
+                            val dx = cx - twoFingerDownX
+                            val dy = cy - twoFingerDownY
+                            val limit = slop * 3f
+                            if (dx * dx + dy * dy > limit * limit) cancelTwoFingerPress()
+                        }
                     }
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> cancelLongPress(v)
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (twoFingerActive && event.pointerCount <= 2) cancelTwoFingerPress()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> cancelTwoFingerPress()
             }
             false
         }
@@ -454,12 +565,148 @@ object DesktopOverlayManager {
                     if (!hidden && running) maybeLoadMore()
                 }
             } else if (!streamDone) {
-                val wasAwaiting = awaitingMore
-                awaitingMore = true
-                updateLoadMoreHint()
-                if (!wasAwaiting) requestJsMoreChapters()
+                if (onlineMode) {
+                    if (!onlineFetching && !onlineDone) {
+                        awaitingMore = true
+                        updateLoadMoreHint()
+                        requestNextOnlineChapter()
+                    }
+                } else {
+                    val wasAwaiting = awaitingMore
+                    awaitingMore = true
+                    updateLoadMoreHint()
+                    if (!wasAwaiting) {
+                        mainHandler.removeCallbacks(streamRetryRunnable)
+                        mainHandler.post(streamRetryRunnable)
+                    }
+                }
             }
         }
+    }
+
+    private fun unescapeOnlineContent(s: String): String =
+        s.replace("&nbsp;", " ")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&")
+
+    private fun formatOnlineChapterText(title: String, content: String): String {
+        val cleanTitle = title.trim()
+        val body = unescapeOnlineContent(content)
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .trim()
+        return if (cleanTitle.isNotEmpty()) "$cleanTitle\n\n$body" else body
+    }
+
+    /**
+     * 在线阅读：由原生线程直接调用 Go 书源引擎获取下一章，不依赖退到后台后会被冻结的
+     * WebView 定时器，避免悬浮窗一直卡在“正在加载后续章节…”。
+     */
+    private fun requestNextOnlineChapter() {
+        if (!onlineMode || onlineFetching || onlineDone || !running) return
+        val session = onlineSession
+        onlineFetching = true
+        val key = onlineKey
+        val bookId = onlineBookId
+        Thread {
+            try {
+                var refs = onlineChapterRefs
+                if (refs == null || refs.isEmpty()) {
+                    val detailJson = Mobile.detail(key, bookId)
+                    if (detailJson.isNullOrBlank()) throw RuntimeException("目录为空")
+                    val detail = JSONObject(detailJson)
+                    val arr = detail.optJSONArray("chapters") ?: throw RuntimeException("目录为空")
+                    val built = ArrayList<JSONObject>()
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i)
+                        if (item != null) built.add(item)
+                    }
+                    if (built.isEmpty()) throw RuntimeException("目录为空")
+                    onlineChapterRefs = built
+                    refs = built
+                }
+                val list: List<JSONObject> = refs ?: throw RuntimeException("目录为空")
+                val index = onlineNextIndex
+                if (index >= list.size) {
+                    mainHandler.post {
+                        if (session != onlineSession || !running) return@post
+                        onlineDone = true
+                        streamDone = true
+                        onlineFetching = false
+                        awaitingMore = false
+                        updateLoadMoreHint()
+                    }
+                    return@Thread
+                }
+                val chapter = list[index]
+                val cj = JSONObject()
+                cj.put("id", chapter.optString("id").ifEmpty { chapter.optString("url") })
+                cj.put("title", chapter.optString("title"))
+                cj.put("url", chapter.optString("url"))
+                val chapterJson = Mobile.chapter(key, bookId, cj.toString())
+                if (chapterJson.isNullOrBlank()) throw RuntimeException("章节内容为空")
+                val parsed = JSONObject(chapterJson)
+                val content = parsed.optString("content")
+                if (content.isBlank()) {
+                    throw RuntimeException(parsed.optString("error", "章节内容为空"))
+                }
+                val chapterTitle = parsed.optString("title").ifEmpty { chapter.optString("title") }
+                val text = formatOnlineChapterText(chapterTitle, content)
+                mainHandler.post {
+                    if (session != onlineSession || !running) return@post
+                    onlineFetching = false
+                    onlineAttempt = 0
+                    onlineNextIndex = index + 1
+                    val total = onlineChapterRefs?.size ?: onlineNextIndex
+                    if (onlineNextIndex >= total) {
+                        onlineDone = true
+                        streamDone = true
+                    }
+                    chapters.add(text)
+                    awaitingMore = false
+                    updateLoadMoreHint()
+                    appendNextChapters(1)
+                    scrollView?.post {
+                        if (running && !hidden) {
+                            try {
+                                maybeLoadMore()
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                mainHandler.post {
+                    if (session != onlineSession || !running) return@post
+                    onlineAttempt++
+                    if (onlineAttempt <= 3 && !onlineDone) {
+                        mainHandler.postDelayed({
+                            if (session == onlineSession && running && onlineMode && !onlineDone) {
+                                onlineFetching = false
+                                requestNextOnlineChapter()
+                            }
+                        }, 1000L)
+                    } else {
+                        onlineFetching = false
+                        onlineAttempt = 0
+                        awaitingMore = false
+                        updateLoadMoreHint()
+                        try {
+                            Toast.makeText(
+                                appContext,
+                                "下一章加载失败：${t.message ?: "网络异常"}，再次滑到底部可重试",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            }
+        }.start()
     }
 
     private fun requestJsMoreChapters() {
@@ -487,7 +734,10 @@ object DesktopOverlayManager {
                         if (chapter.isNotEmpty()) chapters.add(chapter)
                     }
                 }
-                if (obj.optBoolean("done", false)) streamDone = true
+                if (obj.optBoolean("done", false)) {
+                    streamDone = true
+                    mainHandler.removeCallbacks(streamRetryRunnable)
+                }
                 awaitingMore = false
                 updateLoadMoreHint()
                 maybeLoadMore()
@@ -693,11 +943,9 @@ object DesktopOverlayManager {
         loadStylePrefs(app)
         val wm = app.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         windowManager = wm
-        val metrics = app.resources.displayMetrics
-        val screenW = metrics.widthPixels
-        val screenH = metrics.heightPixels
-        val width = min((screenW * 0.86f).toInt(), dp(app, 360f))
-        val textHeight = min((screenH * 0.42f).toInt(), dp(app, 300f)).coerceAtLeast(dp(app, 140f))
+        refreshScreenMetrics(app, wm)
+        val width = overlayWidth(app)
+        val textHeight = maxTextHeight(app)
 
         val root = LinearLayout(app).apply {
             orientation = LinearLayout.VERTICAL
@@ -766,9 +1014,12 @@ object DesktopOverlayManager {
                 }
             }
         }
-        // 固定时在正文区域长按 2 秒隐藏悬浮窗；不消费事件，滑动仍由 ScrollView 处理。
-        attachLongPress(scroller) {
-            if (fixed && !hidden) hideFixedToHidden()
+        // 固定时双指按住正文区域 1 秒隐藏悬浮窗；不消费事件，单指滑动仍由 ScrollView 处理。
+        attachTwoFingerLongPress(scroller) {
+            if (fixed && !hidden) {
+                cancelTwoFingerPress()
+                hideFixedToHidden()
+            }
         }
 
         val info = TextView(app).apply {
@@ -776,7 +1027,7 @@ object DesktopOverlayManager {
             setTextColor(Color.parseColor("#A8FFFFFF"))
             maxLines = 2
             setPadding(0, dp(app, 4f), 0, dp(app, 4f))
-            text = "按住标题可拖动位置 · 固定后上下滑动正文阅读全书"
+            text = "按住标题可拖动位置 · 固定后滑动阅读 · 双指长按1秒隐藏"
         }
         infoView = info
 
@@ -815,7 +1066,7 @@ object DesktopOverlayManager {
                 savedScrollY = scrollView?.scrollY ?: 0
                 setFixedMode(true)
                 windowParams?.let { prefsSavePosition(app, it.x, it.y) }
-                Toast.makeText(app, "已固定：上下滑动正文阅读，长按悬浮窗 2 秒隐藏", Toast.LENGTH_SHORT).show()
+                Toast.makeText(app, "已固定：上下滑动正文阅读，双指长按悬浮窗 1 秒隐藏", Toast.LENGTH_SHORT).show()
             }
         }
         val closeBtn = makeActionButton(
@@ -851,15 +1102,15 @@ object DesktopOverlayManager {
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val savedX = prefs.getInt(KEY_X, Int.MIN_VALUE)
         val savedY = prefs.getInt(KEY_Y, Int.MIN_VALUE)
-        params.x = if (savedX != Int.MIN_VALUE && savedX in 0..max(0, screenW - width)) {
+        params.x = if (savedX != Int.MIN_VALUE && savedX in 0..max(0, screenWidth - width)) {
             savedX
         } else {
-            (screenW - width) / 2
+            (screenWidth - width) / 2
         }
-        params.y = if (savedY != Int.MIN_VALUE && savedY in 0..max(0, screenH - dp(app, 80f))) {
+        params.y = if (savedY != Int.MIN_VALUE && savedY in 0..max(0, screenHeight - dp(app, 80f))) {
             savedY
         } else {
-            (screenH * 0.18f).toInt()
+            (screenHeight * 0.18f).toInt()
         }
         windowParams = params
 
@@ -868,6 +1119,8 @@ object DesktopOverlayManager {
             val p = windowParams ?: return@OnTouchListener false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    // 每次开始拖动时重新读取当前屏幕方向与尺寸，横屏也能在整个屏幕内自由拖动。
+                    refreshScreenMetrics(app, wm)
                     dragStartX = event.rawX
                     dragStartY = event.rawY
                     dragOriginX = p.x
@@ -875,10 +1128,12 @@ object DesktopOverlayManager {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    refreshScreenMetrics(app, wm)
                     val dx = (event.rawX - dragStartX).toInt()
                     val dy = (event.rawY - dragStartY).toInt()
-                    p.x = (dragOriginX + dx).coerceIn(0, max(0, screenW - width))
-                    val maxY = max(0, screenH - (root.height.takeIf { it > 0 } ?: dp(app, 160f)))
+                    val winW = p.width.takeIf { it > 0 } ?: width
+                    p.x = (dragOriginX + dx).coerceIn(0, max(0, screenWidth - winW))
+                    val maxY = max(0, screenHeight - (root.height.takeIf { it > 0 } ?: dp(app, 160f)))
                     p.y = (dragOriginY + dy).coerceIn(0, maxY)
                     try {
                         wm.updateViewLayout(root, p)
@@ -906,6 +1161,19 @@ object DesktopOverlayManager {
             Toast.makeText(app, "悬浮窗创建失败：${t.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
             return
         }
+        val callbacks = object : ComponentCallbacks {
+            override fun onConfigurationChanged(newConfig: Configuration) {
+                mainHandler.post { relayoutForRotation() }
+            }
+
+            override fun onLowMemory() {
+            }
+        }
+        configCallbacks = callbacks
+        try {
+            app.registerComponentCallbacks(callbacks)
+        } catch (_: Throwable) {
+        }
         appendNextChapters(4)
         if (startFixed) {
             fixed = true
@@ -928,18 +1196,43 @@ object DesktopOverlayManager {
 
     private fun setFixedMode(toFixed: Boolean) {
         val app = appContext ?: return
+        cancelTwoFingerPress()
         fixed = toFixed
         hidden = false
         settingsVisible = false
         applyModeVisual(app)
     }
 
+    private fun relayoutForRotation() {
+        if (!running) return
+        val app = appContext ?: return
+        val wm = windowManager ?: return
+        val root = rootView ?: return
+        val params = windowParams ?: return
+        refreshScreenMetrics(app, wm)
+        val newWidth = overlayWidth(app)
+        params.width = newWidth
+        val maxH = maxTextHeight(app)
+        scrollView?.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            maxH,
+        )
+        val rootH = root.height.takeIf { it > 0 } ?: dp(app, 220f)
+        params.x = params.x.coerceIn(0, max(0, screenWidth - newWidth))
+        params.y = params.y.coerceIn(0, max(0, screenHeight - rootH))
+        try {
+            wm.updateViewLayout(root, params)
+        } catch (_: Throwable) {
+        }
+        cancelTwoFingerPress()
+        root.requestLayout()
+    }
+
     private fun applyModeVisual(app: Context) {
         val wm = windowManager ?: return
         val root = rootView ?: return
         val params = windowParams ?: return
-        val metrics = app.resources.displayMetrics
-        val maxH = min((metrics.heightPixels * 0.42f).toInt(), dp(app, 300f)).coerceAtLeast(dp(app, 140f))
+        val maxH = maxTextHeight(app)
         val scroller = scrollView
 
         if (fixed) {
@@ -1057,7 +1350,7 @@ object DesktopOverlayManager {
             return
         }
         savedScrollY = scrollView?.scrollY ?: savedScrollY
-        cancelLongPress(scrollView)
+        cancelTwoFingerPress()
         prefsSavePosition(app, params.x, params.y)
         hidden = true
         root.alpha = 0f

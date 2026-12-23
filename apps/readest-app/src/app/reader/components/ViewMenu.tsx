@@ -144,7 +144,9 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
       message: '正在载入全书内容…',
       timeout: 1800,
     });
-    const extracted = await extractDesktopReaderText(view);
+    const extracted = await extractDesktopReaderText(view, {
+      bookUrl: bookData?.book?.url,
+    });
     if (!extracted.text) {
       eventDispatcher.dispatch('toast', {
         type: 'error',
@@ -169,6 +171,9 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
       content: extracted.text,
       chapters: extracted.chapters,
       streaming: !!extracted.streaming,
+      onlineKey: extracted.online?.key || '',
+      onlineBookId: extracted.online?.bookId || '',
+      onlineStartIndex: extracted.online?.startIndex ?? 0,
       font,
     });
   };

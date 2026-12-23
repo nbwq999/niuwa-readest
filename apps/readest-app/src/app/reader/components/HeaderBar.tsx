@@ -118,6 +118,9 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
     content: string;
     chapters?: string[];
     streaming?: boolean;
+    onlineKey?: string;
+    onlineBookId?: string;
+    onlineStartIndex?: number;
     font?: import('@/services/niuwa/desktopOverlay').DesktopOverlayFont;
   } | null>(null);
   const [headerWidth, setHeaderWidth] = useState(0);
@@ -146,6 +149,9 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
             content?: string;
             chapters?: string[];
             streaming?: boolean;
+            onlineKey?: string;
+            onlineBookId?: string;
+            onlineStartIndex?: number;
             font?: import('@/services/niuwa/desktopOverlay').DesktopOverlayFont;
           }
         | undefined;
@@ -155,6 +161,9 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
         content: detail.content,
         chapters: detail.chapters,
         streaming: detail.streaming,
+        onlineKey: detail.onlineKey,
+        onlineBookId: detail.onlineBookId,
+        onlineStartIndex: detail.onlineStartIndex,
         font: detail.font,
       });
     };
@@ -489,6 +498,9 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
           content={desktopDialog.content}
           chapters={desktopDialog.chapters}
           streaming={desktopDialog.streaming}
+          onlineKey={desktopDialog.onlineKey}
+          onlineBookId={desktopDialog.onlineBookId}
+          onlineStartIndex={desktopDialog.onlineStartIndex}
           font={desktopDialog.font}
           onClose={() => setDesktopDialog(null)}
         />
