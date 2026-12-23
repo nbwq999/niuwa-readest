@@ -113,9 +113,12 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
 
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isMetaHashDialogOpen, setIsMetaHashDialogOpen] = useState(false);
-  const [desktopDialog, setDesktopDialog] = useState<{ title: string; content: string } | null>(
-    null,
-  );
+  const [desktopDialog, setDesktopDialog] = useState<{
+    title: string;
+    content: string;
+    chapters?: string[];
+    font?: import('@/services/niuwa/desktopOverlay').DesktopOverlayFont;
+  } | null>(null);
   const [headerWidth, setHeaderWidth] = useState(0);
   const view = getView(bookKey);
   const iconSize18 = useResponsiveSize(18);
@@ -136,9 +139,21 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
 
   useEffect(() => {
     const onOpenDesktopMode = (event: CustomEvent) => {
-      const detail = event.detail as { title?: string; content?: string } | undefined;
+      const detail = event.detail as
+        | {
+            title?: string;
+            content?: string;
+            chapters?: string[];
+            font?: import('@/services/niuwa/desktopOverlay').DesktopOverlayFont;
+          }
+        | undefined;
       if (!detail?.content) return;
-      setDesktopDialog({ title: detail.title || '牛蛙小说', content: detail.content });
+      setDesktopDialog({
+        title: detail.title || '牛蛙小说',
+        content: detail.content,
+        chapters: detail.chapters,
+        font: detail.font,
+      });
     };
     eventDispatcher.on('niuwa-open-desktop-mode', onOpenDesktopMode);
     return () => {
@@ -469,6 +484,8 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
           open
           title={desktopDialog.title}
           content={desktopDialog.content}
+          chapters={desktopDialog.chapters}
+          font={desktopDialog.font}
           onClose={() => setDesktopDialog(null)}
         />
       )}

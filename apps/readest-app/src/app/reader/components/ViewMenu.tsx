@@ -32,7 +32,7 @@ import { useBookConfig, useBookData } from '@/store/bookDataStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useCloudSyncStatus } from '@/hooks/useCloudSyncStatus';
-import { getStyles } from '@/utils/style';
+import { getBaseFontSize, getStyles } from '@/utils/style';
 import { navigateToLogin } from '@/utils/nav';
 import { getScrollGapAttr } from '@/utils/webtoon';
 import { applyPageTurnAttributes } from '@/app/reader/hooks/useCapturedTurn';
@@ -111,7 +111,7 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
     }
   }, []);
 
-  const handleToggleDesktopMode = () => {
+  const handleToggleDesktopMode = async () => {
     setIsDropdownOpen?.(false);
     const bridge = getDesktopOverlayBridge();
     if (!bridge) {
@@ -139,8 +139,13 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
       return;
     }
     const view = getView(bookKey);
-    const content = extractDesktopReaderText(view);
-    if (!content) {
+    eventDispatcher.dispatch('toast', {
+      type: 'info',
+      message: '正在载入全书内容…',
+      timeout: 1800,
+    });
+    const extracted = await extractDesktopReaderText(view);
+    if (!extracted.text) {
       eventDispatcher.dispatch('toast', {
         type: 'error',
         message: '当前页面没有可显示的正文，请等待章节加载完成后再试',
@@ -148,10 +153,22 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
       });
       return;
     }
+    const font = {
+      family: viewSettings?.defaultCJKFont || viewSettings?.serifFont || 'serif',
+      cjkFont: viewSettings?.defaultCJKFont || '',
+      defaultFont: viewSettings?.defaultFont || 'Serif',
+      serifFont: viewSettings?.serifFont || '',
+      sansSerifFont: viewSettings?.sansSerifFont || '',
+      fontSize: viewSettings ? getBaseFontSize(viewSettings) : 18,
+      lineHeight: viewSettings?.lineHeight || 1.5,
+      fontWeight: viewSettings?.fontWeight || 400,
+    };
     setDesktopModeActive(true);
     void eventDispatcher.dispatch('niuwa-open-desktop-mode', {
       title: bookData?.book?.title || '牛蛙小说',
-      content,
+      content: extracted.text,
+      chapters: extracted.chapters,
+      font,
     });
   };
 

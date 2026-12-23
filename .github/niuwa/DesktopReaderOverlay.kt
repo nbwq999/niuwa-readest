@@ -1,10 +1,20 @@
 package com.bilingify.readest
 
+import android.Manifest
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -29,18 +39,35 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * 牛蛙小说桌面模式：把阅读器当前章节文字做成悬浮窗。
- * 未固定：按住标题拖动位置，按钮「固定位置 / 退出」。
- * 固定后：只显示正文和一个锁定按钮，其余全部透明不可见；手指上下滑动正文阅读；
- * 长按悬浮窗 2 秒隐藏，长按原位置 2 秒恢复。
+ * 牛蛙小说桌面模式：把整本小说做成可滚动悬浮窗。
+ * 未固定：半透明卡片，可拖动标题移动位置，可打开设置调整字号/行距/字色/粗细，按钮「设置 / 固定位置 / 退出」。
+ * 固定后：只显示正文和一个锁定按钮，其余全部透明不可见；手指上下滑动连续滚动全书（分章懒加载）。
+ * 长按悬浮窗 2 秒隐藏：隐藏后窗口完全透明且不接收触摸，不影响桌面和其他应用操作；
+ * 通过通知栏「恢复悬浮窗」恢复，保留原滚动位置。
  */
 object DesktopOverlayManager {
     private const val PREFS = "niuwa_desktop_overlay"
     private const val KEY_X = "x"
     private const val KEY_Y = "y"
+    private const val KEY_FONT_SIZE = "font_size"
+    private const val KEY_LINE_HEIGHT = "line_height"
+    private const val KEY_TEXT_COLOR = "text_color"
+    private const val KEY_BOLD = "bold"
     private const val LONG_PRESS_MS = 2000L
+    private const val CHANNEL_ID = "niuwa_desktop_overlay"
+    private const val NOTIFICATION_ID = 8848
+    const val ACTION_RESTORE = "com.bilingify.readest.NIUWA_RESTORE_OVERLAY"
+    const val ACTION_STOP = "com.bilingify.readest.NIUWA_STOP_OVERLAY"
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val TEXT_COLORS = intArrayOf(
+        Color.WHITE,
+        Color.rgb(17, 17, 17),
+        Color.rgb(85, 85, 85),
+        Color.rgb(139, 90, 43),
+        Color.rgb(46, 125, 50),
+        Color.rgb(21, 101, 192),
+    )
 
     @Volatile
     private var running = false
@@ -53,23 +80,48 @@ object DesktopOverlayManager {
 
     private var appContext: Context? = null
     private var rootView: View? = null
-    private var restoreView: View? = null
     private var windowManager: WindowManager? = null
     private var windowParams: WindowManager.LayoutParams? = null
     private var scrollView: ScrollView? = null
+    private var contentContainer: LinearLayout? = null
     private var contentText: TextView? = null
     private var headerView: View? = null
     private var titleView: TextView? = null
     private var infoView: TextView? = null
     private var controlsView: View? = null
     private var lockBtn: TextView? = null
+    private var settingsPanel: LinearLayout? = null
+    private var settingsButton: TextView? = null
+    private var fontSizeLabel: TextView? = null
+    private var lineHeightLabel: TextView? = null
+    private var weightNormalBtn: TextView? = null
+    private var weightBoldBtn: TextView? = null
+    private val colorSwatches = mutableListOf<Pair<Int, View>>()
+    private val chapterViews = mutableListOf<TextView>()
+    private var chapters = mutableListOf<String>()
+    private var loadedChapters = 0
+    private var isAppending = false
+    private var settingsVisible = false
     private var bookTitle = ""
-    private var lastContent = ""
     private var savedScrollY = 0
     private var dragStartX = 0f
     private var dragStartY = 0f
     private var dragOriginX = 0
     private var dragOriginY = 0
+
+    // 排版设置（字号/行距/字色/粗细可在悬浮窗设置面板调整；字体始终跟随阅读器当前字体）
+    private var fontSize = 18f
+    private var lineHeight = 1.45f
+    private var textColor = Color.WHITE
+    private var bold = false
+    private var readerDefaultFontSize = 18f
+    private var readerDefaultLineHeight = 1.45f
+    private var readerDefaultBold = false
+    private var primaryFont = ""
+    private var cjkFont = ""
+    private var defaultFont = "Serif"
+    private var serifFont = ""
+    private var sansSerifFont = ""
 
     private fun dp(context: Context, value: Float): Int =
         TypedValue.applyDimension(
@@ -92,28 +144,60 @@ object DesktopOverlayManager {
         if (!Settings.canDrawOverlays(app)) return "no_overlay_permission"
         val title: String
         val content: String
+        val parsedChapters = mutableListOf<String>()
         try {
             val obj = JSONObject(payload)
             title = obj.optString("title", "").trim().ifBlank { "牛蛙小说" }
             content = obj.optString("content", "").trim()
+            val chapterArray = obj.optJSONArray("chapters")
+            if (chapterArray != null) {
+                for (i in 0 until chapterArray.length()) {
+                    val chapter = chapterArray.optString(i, "").trim()
+                    if (chapter.isNotEmpty()) parsedChapters.add(chapter)
+                }
+            }
+            val fontObj = obj.optJSONObject("font")
+            if (fontObj != null) {
+                primaryFont = fontObj.optString("family", "")
+                cjkFont = fontObj.optString("cjkFont", "")
+                defaultFont = fontObj.optString("defaultFont", "Serif").ifBlank { "Serif" }
+                serifFont = fontObj.optString("serifFont", "")
+                sansSerifFont = fontObj.optString("sansSerifFont", "")
+                val fs = fontObj.optDouble("fontSize", 18.0).toFloat()
+                if (fs > 4f && fs < 80f) readerDefaultFontSize = fs
+                val lh = fontObj.optDouble("lineHeight", 1.45).toFloat()
+                if (lh > 0.5f && lh < 5f) readerDefaultLineHeight = lh
+                readerDefaultBold = fontObj.optInt("fontWeight", 400) >= 600
+            }
         } catch (_: Throwable) {
             return "invalid_payload"
         }
-        if (content.isEmpty()) return "empty_content"
+        if (parsedChapters.isEmpty() && content.isNotEmpty()) parsedChapters.add(content)
+        if (parsedChapters.isEmpty()) return "empty_content"
         bookTitle = title
-        lastContent = content
+        chapters = parsedChapters
         running = true
         fixed = false
         hidden = false
         savedScrollY = 0
-        mainHandler.post { showWindow(app, false, content) }
+        loadedChapters = 0
+        mainHandler.post { showWindow(app, false) }
         return "ok"
     }
 
     fun stop() {
+        stopInternal(appContext)
+    }
+
+    fun stopFromReceiver(context: Context) {
+        stopInternal(context.applicationContext)
+    }
+
+    private fun stopInternal(app: Context?) {
         running = false
         fixed = false
         hidden = false
+        if (app != null) cancelHiddenNotification(app)
         mainHandler.post { removeAllWindows() }
     }
 
@@ -129,24 +213,25 @@ object DesktopOverlayManager {
             } catch (_: Throwable) {
             }
         }
-        val restore = restoreView
-        if (restore != null && wm != null) {
-            try {
-                wm.removeView(restore)
-            } catch (_: Throwable) {
-            }
-        }
         rootView = null
-        restoreView = null
         windowManager = null
         windowParams = null
         scrollView = null
+        contentContainer = null
         contentText = null
         headerView = null
         titleView = null
         infoView = null
         controlsView = null
         lockBtn = null
+        settingsPanel = null
+        settingsButton = null
+        fontSizeLabel = null
+        lineHeightLabel = null
+        weightNormalBtn = null
+        weightBoldBtn = null
+        colorSwatches.clear()
+        chapterViews.clear()
     }
 
     private fun makeActionButton(
@@ -170,6 +255,29 @@ object DesktopOverlayManager {
             isClickable = true
             setOnClickListener { onClick() }
         }
+    }
+
+    private fun makeSmallChip(context: Context, label: String, onClick: () -> Unit): TextView {
+        return TextView(context).apply {
+            text = label
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setPadding(dp(context, 9f), dp(context, 5f), dp(context, 9f), dp(context, 5f))
+            maxLines = 1
+            isClickable = true
+            setOnClickListener { onClick() }
+            styleChip(this, false)
+        }
+    }
+
+    private fun styleChip(view: TextView, selected: Boolean) {
+        val context = view.context
+        view.background = GradientDrawable().apply {
+            setColor(if (selected) Color.parseColor("#334D8DFF") else Color.parseColor("#22FFFFFF"))
+            cornerRadius = dp(context, 7f).toFloat()
+            if (selected) setStroke(dp(context, 1f), Color.parseColor("#4D8DFF"))
+        }
+        view.setTextColor(if (selected) Color.parseColor("#8AB4FF") else Color.parseColor("#E6FFFFFF"))
     }
 
     private fun cancelLongPress(view: View?) {
@@ -206,43 +314,292 @@ object DesktopOverlayManager {
         }
     }
 
-    private fun attachHotspotLongPress(view: View, action: () -> Unit) {
-        val context = view.context
-        val slop = ViewConfiguration.get(context).scaledTouchSlop
-        var downX = 0f
-        var downY = 0f
-        view.setOnTouchListener { v, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    downX = event.rawX
-                    downY = event.rawY
-                    cancelLongPress(v)
-                    val runnable = Runnable {
-                        v.tag = null
-                        action()
-                    }
-                    v.tag = runnable
-                    mainHandler.postDelayed(runnable, LONG_PRESS_MS)
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    if (abs(event.rawX - downX) > slop || abs(event.rawY - downY) > slop) {
-                        cancelLongPress(v)
-                    }
-                    true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    cancelLongPress(v)
-                    true
-                }
-                else -> true
+    private fun loadStylePrefs(app: Context) {
+        val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val defSize = readerDefaultFontSize.coerceIn(12f, 36f)
+        val defLine = readerDefaultLineHeight.coerceIn(1.0f, 2.4f)
+        fontSize = prefs.getFloat(KEY_FONT_SIZE, defSize).coerceIn(12f, 36f)
+        lineHeight = prefs.getFloat(KEY_LINE_HEIGHT, defLine).coerceIn(1.0f, 2.4f)
+        textColor = prefs.getInt(KEY_TEXT_COLOR, Color.WHITE)
+        bold = prefs.getBoolean(KEY_BOLD, readerDefaultBold)
+    }
+
+    private fun saveStylePrefs(app: Context) {
+        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putFloat(KEY_FONT_SIZE, fontSize)
+            .putFloat(KEY_LINE_HEIGHT, lineHeight)
+            .putInt(KEY_TEXT_COLOR, textColor)
+            .putBoolean(KEY_BOLD, bold)
+            .apply()
+    }
+
+    private fun prefsSavePosition(app: Context, x: Int, y: Int) {
+        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_X, x).putInt(KEY_Y, y).apply()
+    }
+
+    private fun displayFontName(): String {
+        val name = cjkFont.ifBlank { primaryFont }.ifBlank {
+            if (defaultFont.lowercase().startsWith("sans")) "无衬线体" else "衬线体"
+        }
+        return "跟随阅读器：$name"
+    }
+
+    private fun resolveTypeface(style: Int): Typeface {
+        val source = cjkFont.ifBlank { primaryFont }.ifBlank { defaultFont }
+        val lower = source.lowercase()
+        val generic = when {
+            lower.contains("kai") || lower.contains("song") || lower.contains("serif") ||
+                lower.contains("bitter") || lower.contains("georgia") ||
+                lower.contains("times") || lower.contains("宋") || lower.contains("楷") -> "serif"
+            lower.contains("sans") || lower.contains("hei") || lower.contains("roboto") ||
+                lower.contains("arial") || lower.contains("pingfang") || lower.contains("黑") -> "sans-serif"
+            defaultFont.lowercase().startsWith("sans") -> "sans-serif"
+            else -> "serif"
+        }
+        return Typeface.create(generic, style)
+    }
+
+    private fun applyTextShadow(view: TextView) {
+        val app = appContext ?: return
+        if (fixed && !hidden) {
+            val lightText = Color.luminance(textColor) > 0.45f
+            val shadow = if (lightText) {
+                Color.argb(200, 0, 0, 0)
+            } else {
+                Color.argb(200, 255, 255, 255)
+            }
+            view.setShadowLayer(dp(app, 4f).toFloat(), 0f, dp(app, 1f).toFloat(), shadow)
+        } else {
+            view.setShadowLayer(0f, 0f, 0f, 0)
+        }
+    }
+
+    private fun applyTextStyle(view: TextView) {
+        val app = appContext ?: return
+        view.typeface = resolveTypeface(if (bold) Typeface.BOLD else Typeface.NORMAL)
+        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSize)
+        view.setLineSpacing(0f, lineHeight)
+        view.setLetterSpacing(0.015f)
+        view.setTextColor(textColor)
+        applyTextShadow(view)
+        view.setPadding(0, dp(app, 4f), 0, dp(app, 4f))
+        view.includeFontPadding = false
+        view.setTextIsSelectable(false)
+    }
+
+    private fun appendNextChapters(count: Int) {
+        val app = appContext ?: return
+        val container = contentContainer ?: return
+        var added = 0
+        while (loadedChapters < chapters.size && added < count) {
+            val tv = TextView(app)
+            tv.text = chapters[loadedChapters]
+            applyTextStyle(tv)
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+            lp.bottomMargin = dp(app, 18f)
+            container.addView(tv, lp)
+            chapterViews.add(tv)
+            loadedChapters++
+            added++
+        }
+        contentText = chapterViews.lastOrNull()
+    }
+
+    private fun maybeLoadMore() {
+        if (isAppending || hidden || loadedChapters >= chapters.size) return
+        val app = appContext ?: return
+        val sv = scrollView ?: return
+        val child = sv.getChildAt(0) ?: return
+        if (sv.height <= 0 || child.height <= 0) return
+        if (sv.scrollY + sv.height >= child.height - dp(app, 240f)) {
+            isAppending = true
+            appendNextChapters(3)
+            isAppending = false
+            sv.post {
+                if (!hidden && running) maybeLoadMore()
             }
         }
     }
 
-    private fun showWindow(app: Context, startFixed: Boolean, bodyText: String) {
+    private fun buildSettingsPanel(app: Context): LinearLayout {
+        val panel = LinearLayout(app).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(app, 6f), 0, dp(app, 2f))
+        }
+        val fontInfo = TextView(app).apply {
+            text = displayFontName()
+            textSize = 11f
+            setTextColor(Color.parseColor("#B8FFFFFF"))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        panel.addView(fontInfo)
+
+        val sizeRow = LinearLayout(app).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val sizeTitle = TextView(app).apply {
+            text = "字号"
+            textSize = 12f
+            setTextColor(Color.parseColor("#D8FFFFFF"))
+        }
+        sizeRow.addView(sizeTitle, LinearLayout.LayoutParams(dp(app, 42f), LinearLayout.LayoutParams.WRAP_CONTENT))
+        val sizeMinus = makeSmallChip(app, "A-") { adjustFontSize(-1f) }
+        sizeRow.addView(sizeMinus)
+        fontSizeLabel = TextView(app).apply {
+            text = fontSize.toInt().toString()
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+        }
+        sizeRow.addView(fontSizeLabel, LinearLayout.LayoutParams(dp(app, 34f), LinearLayout.LayoutParams.WRAP_CONTENT))
+        val sizePlus = makeSmallChip(app, "A+") { adjustFontSize(1f) }
+        sizeRow.addView(sizePlus)
+        panel.addView(sizeRow)
+
+        val lineRow = LinearLayout(app).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(app, 5f), 0, 0)
+        }
+        val lineTitle = TextView(app).apply {
+            text = "行距"
+            textSize = 12f
+            setTextColor(Color.parseColor("#D8FFFFFF"))
+        }
+        lineRow.addView(lineTitle, LinearLayout.LayoutParams(dp(app, 42f), LinearLayout.LayoutParams.WRAP_CONTENT))
+        val lineMinus = makeSmallChip(app, "紧") { adjustLineHeight(-0.1f) }
+        lineRow.addView(lineMinus)
+        lineHeightLabel = TextView(app).apply {
+            text = String.format(java.util.Locale.US, "%.1f", lineHeight)
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+        }
+        lineRow.addView(lineHeightLabel, LinearLayout.LayoutParams(dp(app, 34f), LinearLayout.LayoutParams.WRAP_CONTENT))
+        val linePlus = makeSmallChip(app, "松") { adjustLineHeight(0.1f) }
+        lineRow.addView(linePlus)
+        panel.addView(lineRow)
+
+        val colorRow = LinearLayout(app).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(app, 7f), 0, 0)
+        }
+        val colorTitle = TextView(app).apply {
+            text = "字色"
+            textSize = 12f
+            setTextColor(Color.parseColor("#D8FFFFFF"))
+        }
+        colorRow.addView(colorTitle, LinearLayout.LayoutParams(dp(app, 42f), LinearLayout.LayoutParams.WRAP_CONTENT))
+        for (color in TEXT_COLORS) {
+            val swatch = View(app).apply {
+                isClickable = true
+                setOnClickListener { setTextColorSetting(color) }
+            }
+            val slp = LinearLayout.LayoutParams(dp(app, 24f), dp(app, 24f))
+            slp.marginEnd = dp(app, 7f)
+            colorRow.addView(swatch, slp)
+            colorSwatches.add(color to swatch)
+        }
+        panel.addView(colorRow)
+
+        val weightRow = LinearLayout(app).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(app, 7f), 0, 0)
+        }
+        val weightTitle = TextView(app).apply {
+            text = "粗细"
+            textSize = 12f
+            setTextColor(Color.parseColor("#D8FFFFFF"))
+        }
+        weightRow.addView(weightTitle, LinearLayout.LayoutParams(dp(app, 42f), LinearLayout.LayoutParams.WRAP_CONTENT))
+        weightNormalBtn = makeSmallChip(app, "常规") { setBoldSetting(false) }
+        weightBoldBtn = makeSmallChip(app, "加粗") { setBoldSetting(true) }
+        weightRow.addView(weightNormalBtn)
+        weightRow.addView(weightBoldBtn)
+        val spacer = View(app)
+        weightRow.addView(spacer, LinearLayout.LayoutParams(0, 1, 1f))
+        val reset = makeSmallChip(app, "恢复默认") { resetStyle() }
+        weightRow.addView(reset)
+        panel.addView(weightRow)
+        updateSettingsControls()
+        return panel
+    }
+
+    private fun updateSettingsControls() {
+        val app = appContext ?: return
+        fontSizeLabel?.text = fontSize.toInt().toString()
+        lineHeightLabel?.text = String.format(java.util.Locale.US, "%.1f", lineHeight)
+        styleChip(weightNormalBtn ?: return, !bold)
+        styleChip(weightBoldBtn ?: return, bold)
+        for ((color, swatch) in colorSwatches) {
+            val selected = color == textColor
+            swatch.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(color)
+                setStroke(
+                    dp(app, if (selected) 3f else 1f),
+                    if (selected) Color.parseColor("#4D8DFF") else Color.parseColor("#88FFFFFF"),
+                )
+            }
+        }
+    }
+
+    private fun applyCurrentStyleToAll() {
+        for (tv in chapterViews) applyTextStyle(tv)
+        updateSettingsControls()
+    }
+
+    private fun adjustFontSize(delta: Float) {
+        val app = appContext ?: return
+        fontSize = (fontSize + delta).coerceIn(12f, 36f)
+        saveStylePrefs(app)
+        applyCurrentStyleToAll()
+    }
+
+    private fun adjustLineHeight(delta: Float) {
+        val app = appContext ?: return
+        lineHeight = ((lineHeight + delta).coerceIn(1.0f, 2.4f) * 10f).toInt() / 10f
+        saveStylePrefs(app)
+        applyCurrentStyleToAll()
+    }
+
+    private fun setTextColorSetting(color: Int) {
+        val app = appContext ?: return
+        textColor = color
+        saveStylePrefs(app)
+        applyCurrentStyleToAll()
+    }
+
+    private fun setBoldSetting(value: Boolean) {
+        val app = appContext ?: return
+        bold = value
+        saveStylePrefs(app)
+        applyCurrentStyleToAll()
+    }
+
+    private fun resetStyle() {
+        val app = appContext ?: return
+        fontSize = readerDefaultFontSize.coerceIn(12f, 36f)
+        lineHeight = readerDefaultLineHeight.coerceIn(1.0f, 2.4f)
+        textColor = Color.WHITE
+        bold = readerDefaultBold
+        saveStylePrefs(app)
+        applyCurrentStyleToAll()
+    }
+
+    private fun showWindow(app: Context, startFixed: Boolean) {
         if (!running) return
         removeAllWindows()
+        loadStylePrefs(app)
         val wm = app.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         windowManager = wm
         val metrics = app.resources.displayMetrics
@@ -304,46 +661,63 @@ object DesktopOverlayManager {
             clipToPadding = false
             isFillViewport = false
         }
-        val textView = TextView(app).apply {
-            textSize = 15.5f
-            setTextColor(Color.WHITE)
-            setLineSpacing(0f, 1.32f)
-            includeFontPadding = false
-            this.text = bodyText
-            setPadding(0, dp(app, 8f), 0, dp(app, 8f))
+        val container = LinearLayout(app).apply {
+            orientation = LinearLayout.VERTICAL
         }
-        scroller.addView(textView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        scroller.addView(container, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
         scrollView = scroller
-        contentText = textView
+        contentContainer = container
+        scroller.setOnScrollChangeListener { _, _, _, _, _ ->
+            if (!hidden) maybeLoadMore()
+        }
+        // 固定时在正文区域长按 2 秒隐藏悬浮窗；不消费事件，滑动仍由 ScrollView 处理。
+        attachLongPress(scroller) {
+            if (fixed && !hidden) hideFixedToHidden()
+        }
 
         val info = TextView(app).apply {
             textSize = 10f
             setTextColor(Color.parseColor("#A8FFFFFF"))
             maxLines = 2
             setPadding(0, dp(app, 4f), 0, dp(app, 4f))
-            text = "按住标题可拖动位置 · 固定后上下滑动正文阅读"
+            text = "按住标题可拖动位置 · 固定后上下滑动正文阅读全书"
         }
         infoView = info
+
+        val panel = buildSettingsPanel(app)
+        settingsPanel = panel
 
         val controls = LinearLayout(app).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
         val btnWidth = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        val settingsBtn = makeActionButton(
+            app, "设置", Color.WHITE, Color.parseColor("#33FFFFFF"),
+        ) {
+            if (fixed || hidden) return@makeActionButton
+            settingsVisible = !settingsVisible
+            settingsPanel?.visibility = if (settingsVisible) View.VISIBLE else View.GONE
+            settingsButton?.text = if (settingsVisible) "收起" else "设置"
+            root.requestLayout()
+        }
+        settingsButton = settingsBtn
         val fixBtn = makeActionButton(
             app, "固定位置", Color.parseColor("#FF1B6EFF"), Color.parseColor("#CCFFFFFF"),
         ) {
             if (!fixed && !hidden) {
                 savedScrollY = scrollView?.scrollY ?: 0
                 setFixedMode(true)
-                val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                windowParams?.let { prefs.edit().putInt(KEY_X, it.x).putInt(KEY_Y, it.y).apply() }
+                windowParams?.let { prefsSavePosition(app, it.x, it.y) }
                 Toast.makeText(app, "已固定：上下滑动正文阅读，长按悬浮窗 2 秒隐藏", Toast.LENGTH_SHORT).show()
             }
         }
         val closeBtn = makeActionButton(
             app, "退出", Color.parseColor("#FFFF6B6B"), Color.parseColor("#33FFFFFF"),
         ) { stop() }
+        controls.addView(settingsBtn, LinearLayout.LayoutParams(btnWidth).also {
+            it.setMargins(dp(app, 2f), dp(app, 8f), dp(app, 2f), 0)
+        })
         controls.addView(fixBtn, LinearLayout.LayoutParams(btnWidth).also {
             it.setMargins(dp(app, 2f), dp(app, 8f), dp(app, 2f), 0)
         })
@@ -355,6 +729,7 @@ object DesktopOverlayManager {
         root.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         root.addView(scroller, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, textHeight))
         root.addView(info, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        root.addView(panel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         root.addView(controls, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         val params = WindowManager.LayoutParams(
@@ -405,17 +780,13 @@ object DesktopOverlayManager {
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    prefs.edit().putInt(KEY_X, p.x).putInt(KEY_Y, p.y).apply()
+                    prefsSavePosition(app, p.x, p.y)
                     true
                 }
                 else -> false
             }
         }
         header.setOnTouchListener(dragListener)
-        // 固定时在正文区域长按 2 秒隐藏悬浮窗；不消费事件，滑动仍由 ScrollView 处理。
-        attachLongPress(scroller) {
-            if (fixed && !hidden) hideFixedToHotspot()
-        }
 
         rootView = root
         try {
@@ -428,6 +799,7 @@ object DesktopOverlayManager {
             Toast.makeText(app, "悬浮窗创建失败：${t.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
             return
         }
+        appendNextChapters(4)
         if (startFixed) {
             fixed = true
             hidden = false
@@ -438,12 +810,17 @@ object DesktopOverlayManager {
             hidden = false
             applyModeVisual(app)
         }
+        scroller.post {
+            maybeLoadMore()
+            if (savedScrollY > 0) scroller.scrollTo(0, savedScrollY)
+        }
     }
 
     private fun setFixedMode(toFixed: Boolean) {
         val app = appContext ?: return
         fixed = toFixed
         hidden = false
+        settingsVisible = false
         applyModeVisual(app)
     }
 
@@ -465,8 +842,9 @@ object DesktopOverlayManager {
             titleView?.visibility = View.GONE
             lockBtn?.visibility = View.VISIBLE
             infoView?.visibility = View.GONE
+            settingsPanel?.visibility = View.GONE
+            settingsButton?.text = "设置"
             controlsView?.visibility = View.GONE
-            contentText?.setShadowLayer(dp(app, 4f).toFloat(), 0f, dp(app, 1f).toFloat(), Color.BLACK)
             scroller?.layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 maxH,
@@ -485,8 +863,8 @@ object DesktopOverlayManager {
             titleView?.visibility = View.VISIBLE
             lockBtn?.visibility = View.GONE
             infoView?.visibility = View.VISIBLE
+            settingsPanel?.visibility = if (settingsVisible) View.VISIBLE else View.GONE
             controlsView?.visibility = View.VISIBLE
-            contentText?.setShadowLayer(0f, 0f, 0f, 0)
             scroller?.layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 maxH,
@@ -494,110 +872,142 @@ object DesktopOverlayManager {
             params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
             params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         }
+        for (tv in chapterViews) applyTextShadow(tv)
         try {
             wm.updateViewLayout(root, params)
         } catch (_: Throwable) {
         }
     }
 
-    private fun hideFixedToHotspot() {
+    private fun canPostNotifications(app: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                return false
+            }
+        }
+        val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+        return nm.areNotificationsEnabled()
+    }
+
+    private fun showHiddenNotification(app: Context) {
+        try {
+            val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "桌面阅读悬浮窗",
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = "桌面模式隐藏后的恢复入口"
+                setShowBadge(false)
+            }
+            nm.createNotificationChannel(channel)
+            val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val restoreIntent = Intent(app, NiuwaOverlayActionReceiver::class.java).setAction(ACTION_RESTORE)
+            val stopIntent = Intent(app, NiuwaOverlayActionReceiver::class.java).setAction(ACTION_STOP)
+            val restorePi = PendingIntent.getBroadcast(app, 101, restoreIntent, piFlags)
+            val stopPi = PendingIntent.getBroadcast(app, 102, stopIntent, piFlags)
+            val actionIcon = Icon.createWithResource(app, android.R.drawable.ic_menu_view)
+            val builder = Notification.Builder(app, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_menu_view)
+                .setContentTitle("桌面阅读已隐藏")
+                .setContentText("悬浮窗已透明且不拦截触摸，点击「恢复悬浮窗」继续阅读")
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(restorePi)
+                .addAction(Notification.Action.Builder(actionIcon, "恢复悬浮窗", restorePi).build())
+                .addAction(Notification.Action.Builder(actionIcon, "退出桌面模式", stopPi).build())
+            nm.notify(NOTIFICATION_ID, builder.build())
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun cancelHiddenNotification(app: Context) {
+        try {
+            val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(NOTIFICATION_ID)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun hideFixedToHidden() {
         if (!fixed || hidden || !running) return
         val app = appContext ?: return
         val wm = windowManager ?: return
         val root = rootView ?: return
         val params = windowParams ?: return
-        val x = params.x
-        val y = params.y
-        val width = params.width
-        val height = root.height.takeIf { it > 0 } ?: dp(app, 180f)
+        if (!canPostNotifications(app)) {
+            Toast.makeText(app, "请先允许牛蛙小说发送通知，隐藏后才能从通知栏恢复悬浮窗", Toast.LENGTH_LONG).show()
+            return
+        }
         savedScrollY = scrollView?.scrollY ?: savedScrollY
         cancelLongPress(scrollView)
-        prefsSavePosition(app, x, y)
-        try {
-            wm.removeView(root)
-        } catch (_: Throwable) {
-        }
-        rootView = null
-        scrollView = null
-        contentText = null
-        headerView = null
-        titleView = null
-        infoView = null
-        controlsView = null
-        lockBtn = null
+        prefsSavePosition(app, params.x, params.y)
         hidden = true
-        showRestoreHotspot(app, x, y, width, height)
-        Toast.makeText(app, "已隐藏固定悬浮窗，长按原位置 2 秒可恢复", Toast.LENGTH_SHORT).show()
-    }
-
-    private fun prefsSavePosition(app: Context, x: Int, y: Int) {
-        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_X, x).putInt(KEY_Y, y).apply()
-    }
-
-    private fun showRestoreHotspot(app: Context, x: Int, y: Int, width: Int, height: Int) {
-        val wm = windowManager ?: return
-        removeRestoreHotspot()
-        val hotspot = FrameLayout(app).apply {
-            setBackgroundColor(Color.TRANSPARENT)
-            alpha = 0.01f
-            isClickable = true
-        }
-        val p = WindowManager.LayoutParams(
-            width,
-            height,
-            overlayType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            this.x = x
-            this.y = y
-        }
-        attachHotspotLongPress(hotspot) {
-            if (hidden && running) restoreFixedOverlay()
-        }
+        root.alpha = 0f
+        // 隐藏后悬浮窗完全透明且不接收触摸，触摸事件直接穿透给桌面和其他应用；
+        // 窗口保留在应用进程内以保存全书阅读位置，通过通知栏按钮恢复。
+        params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         try {
-            wm.addView(hotspot, p)
-            restoreView = hotspot
+            wm.updateViewLayout(root, params)
         } catch (_: Throwable) {
-            restoreView = null
-            hidden = false
-            Toast.makeText(app, "无法创建恢复区域，请重新打开桌面模式", Toast.LENGTH_SHORT).show()
         }
+        showHiddenNotification(app)
+        Toast.makeText(app, "已隐藏悬浮窗，可从通知栏点「恢复悬浮窗」恢复", Toast.LENGTH_SHORT).show()
     }
 
-    private fun removeRestoreHotspot() {
-        val wm = windowManager
-        val v = restoreView
-        if (v != null && wm != null) {
-            cancelLongPress(v)
-            try {
-                wm.removeView(v)
-            } catch (_: Throwable) {
+    fun restoreFromHidden(context: Context) {
+        val app = context.applicationContext
+        if (!running) {
+            cancelHiddenNotification(app)
+            return
+        }
+        mainHandler.post {
+            if (!running || !hidden) {
+                cancelHiddenNotification(app)
+                return@post
             }
+            val root = rootView
+            val wm = windowManager
+            val params = windowParams
+            if (root == null || wm == null || params == null) return@post
+            hidden = false
+            root.alpha = 1f
+            params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            applyModeVisual(app)
+            scrollView?.post { scrollView?.scrollTo(0, savedScrollY) }
+            cancelHiddenNotification(app)
+            Toast.makeText(app, "已恢复固定悬浮窗", Toast.LENGTH_SHORT).show()
         }
-        restoreView = null
     }
+}
 
-    private fun restoreFixedOverlay() {
-        val app = appContext ?: return
-        val text = lastContent
-        if (text.isEmpty()) return
-        removeRestoreHotspot()
-        hidden = false
-        fixed = true
-        val scroller = scrollView
-        val pendingScroll = savedScrollY
-        // 复用当前已持有的完整正文；隐藏期间不会重新拉取，原样恢复。
-        showWindow(app, true, text)
-        scrollView?.post { scrollView?.scrollTo(0, pendingScroll) }
-        Toast.makeText(app, "已恢复固定悬浮窗", Toast.LENGTH_SHORT).show()
+class NiuwaOverlayActionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        when (intent?.action) {
+            DesktopOverlayManager.ACTION_RESTORE -> DesktopOverlayManager.restoreFromHidden(context)
+            DesktopOverlayManager.ACTION_STOP -> DesktopOverlayManager.stopFromReceiver(context)
+        }
     }
 }
 
 class NovelOverlayBridge(context: Context) {
     private val appContext: Context = context.applicationContext
+    private val hostContext: Context? = context
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < 33) return
+        try {
+            if (appContext.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                (hostContext as? Activity)?.requestPermissions(
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    9102,
+                )
+            }
+        } catch (_: Throwable) {
+        }
+    }
 
     @JavascriptInterface
     fun hasOverlayPermission(): Boolean = Settings.canDrawOverlays(appContext)
@@ -629,7 +1039,10 @@ class NovelOverlayBridge(context: Context) {
     }
 
     @JavascriptInterface
-    fun start(payload: String): String = DesktopOverlayManager.start(appContext, payload)
+    fun start(payload: String): String {
+        requestNotificationPermissionIfNeeded()
+        return DesktopOverlayManager.start(appContext, payload)
+    }
 
     @JavascriptInterface
     fun stop() {

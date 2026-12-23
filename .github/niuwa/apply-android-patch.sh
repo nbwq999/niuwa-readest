@@ -71,7 +71,7 @@ assert needle in ms, 'onWebViewCreate anchor not found'
 if 'addJavascriptInterface(NovelBridge()' not in ms:
     ms = ms.replace(needle, needle + '        try { webView.addJavascriptInterface(NovelBridge(), "NovelBridge") } catch (_: Throwable) {}\n', 1)
 if 'addJavascriptInterface(NovelOverlayBridge' not in ms:
-    ms = ms.replace(needle, needle + '        try { webView.addJavascriptInterface(NovelOverlayBridge(applicationContext), "NovelOverlay") } catch (_: Throwable) {}\n', 1)
+    ms = ms.replace(needle, needle + '        try { webView.addJavascriptInterface(NovelOverlayBridge(this), "NovelOverlay") } catch (_: Throwable) {}\n', 1)
 
 # 2) 统一返回逻辑：优先交 JS（阅读器/弹窗），其次 WebView 历史后退，最后 2 秒内再返回一次才退出桌面
 cls = 'class MainActivity : TauriActivity(), KeyDownInterceptor {'

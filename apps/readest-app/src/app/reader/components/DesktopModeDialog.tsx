@@ -4,12 +4,15 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { MdCheckCircle, MdErrorOutline, MdPhoneAndroid } from 'react-icons/md';
 import ModalPortal from '@/components/ModalPortal';
 import { eventDispatcher } from '@/utils/event';
+import type { DesktopOverlayFont } from '@/services/niuwa/desktopOverlay';
 import { getDesktopOverlayBridge } from '@/services/niuwa/desktopOverlay';
 
 interface DesktopModeDialogProps {
   open: boolean;
   title: string;
   content: string;
+  chapters?: string[];
+  font?: DesktopOverlayFont;
   onClose: () => void;
   onStarted?: () => void;
 }
@@ -18,6 +21,8 @@ const DesktopModeDialog: React.FC<DesktopModeDialogProps> = ({
   open,
   title,
   content,
+  chapters,
+  font,
   onClose,
   onStarted,
 }) => {
@@ -66,14 +71,15 @@ const DesktopModeDialog: React.FC<DesktopModeDialogProps> = ({
       setError('请先授权「显示在其他应用上层」悬浮窗权限');
       return;
     }
-    if (!content.trim()) {
+    const chapterList = (chapters || []).filter((item) => item && item.trim());
+    if (!content.trim() && chapterList.length === 0) {
       setError('当前页面没有可显示的正文，请等待章节加载完成后重试');
       return;
     }
     setStarting(true);
     setError(null);
     try {
-      const result = bridge.start(JSON.stringify({ title, content }));
+      const result = bridge.start(JSON.stringify({ title, content, chapters: chapterList, font }));
       if (result === 'ok') {
         eventDispatcher.dispatch('toast', {
           type: 'success',
@@ -112,8 +118,8 @@ const DesktopModeDialog: React.FC<DesktopModeDialogProps> = ({
             <span className='text-base font-bold'>桌面模式</span>
           </div>
           <p className='text-base-content/65 mt-2 text-xs leading-relaxed'>
-            把当前章节以悬浮窗显示在桌面或其他应用上方。可拖动调整位置；固定后只保留正文和锁定按钮，手指上下滑动正文阅读。固定时长按悬浮窗
-            2 秒隐藏，长按隐藏前的位置 2 秒恢复。
+            把整本小说以悬浮窗显示在桌面或其他应用上方，可拖动调整位置。固定前点击「设置」可调整字号、行距、字色和粗细，字体跟随阅读器当前字体；固定后只保留正文和锁定按钮，手指上下滑动可连续阅读全书。固定时长按悬浮窗
+            2 秒隐藏，隐藏后完全透明且不拦截触摸，可从通知栏点「恢复悬浮窗」恢复。
           </p>
 
           <div className='mt-3 flex flex-col gap-2'>
@@ -165,7 +171,9 @@ const DesktopModeDialog: React.FC<DesktopModeDialogProps> = ({
             <button
               type='button'
               className='btn btn-primary btn-sm'
-              disabled={!overlayOk || starting || !content.trim()}
+              disabled={
+                !overlayOk || starting || (!content.trim() && !(chapters && chapters.length > 0))
+              }
               onClick={handleStart}
             >
               {starting ? '正在开启…' : '开始桌面模式'}
