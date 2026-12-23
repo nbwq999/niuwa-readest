@@ -5,6 +5,7 @@ import clsx from 'clsx';
 import {
   MdArrowBack,
   MdClose,
+  MdDownload,
   MdOutlineLibraryBooks,
   MdRefresh,
   MdSearch,
@@ -15,6 +16,8 @@ import { useThemeStore } from '@/store/themeStore';
 import OnlineNovelSearch, { OnlineNovelDetail } from './OnlineNovelSearch';
 import ArchiveShelf from './ArchiveShelf';
 import MobileBottomNav from '@/components/MobileBottomNav';
+import NovelDownloadPanel from './NovelDownloadPanel';
+import { useNovelDownloads } from '@/services/niuwa/novelDownloadManager';
 import BookCover from '@/components/BookCover';
 import { useLibraryStore } from '@/store/libraryStore';
 import { useAppRouter } from '@/hooks/useAppRouter';
@@ -722,6 +725,15 @@ const HomeScreen: React.FC<HomeScreenProps> = ({ onImport }) => {
   const setLibrary = useLibraryStore((state) => state.setLibrary);
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<NovelSearchItem | null>(null);
+  const [downloadPanelOpen, setDownloadPanelOpen] = useState(false);
+  const downloadRecords = useNovelDownloads();
+  const activeDownloadCount = downloadRecords.filter(
+    (record) =>
+      record.status === 'queued' ||
+      record.status === 'downloading' ||
+      record.status === 'paused' ||
+      record.status === 'importing',
+  ).length;
   const inputRef = useRef<HTMLInputElement>(null);
 
   const topInset = appService?.hasSafeAreaInset
@@ -775,9 +787,25 @@ const HomeScreen: React.FC<HomeScreenProps> = ({ onImport }) => {
                 <span className='text-base-content/50 text-[10px]'>全网书源 · 免费阅读</span>
               </div>
             </div>
-            <span className='bg-primary/10 text-primary rounded-full px-2.5 py-1 text-[10px] font-semibold'>
-              41 个接口
-            </span>
+            <div className='flex items-center gap-2'>
+              <span className='bg-primary/10 text-primary rounded-full px-2.5 py-1 text-[10px] font-semibold'>
+                41 个接口
+              </span>
+              <button
+                type='button'
+                onClick={() => setDownloadPanelOpen(true)}
+                aria-label='小说下载进度与记录'
+                title='小说下载进度与记录'
+                className='bg-base-200/90 text-base-content/65 active:opacity-70 relative flex h-8 w-8 items-center justify-center rounded-full'
+              >
+                <MdDownload className='h-[18px] w-[18px]' />
+                {activeDownloadCount > 0 && (
+                  <span className='bg-primary text-primary-content absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9px] font-bold leading-none'>
+                    {activeDownloadCount > 99 ? '99+' : activeDownloadCount}
+                  </span>
+                )}
+              </button>
+            </div>
           </div>
 
           <div className='relative flex items-center'>
@@ -886,6 +914,8 @@ const HomeScreen: React.FC<HomeScreenProps> = ({ onImport }) => {
       </div>
 
       <OnlineNovelDetail item={selected} onClose={() => setSelected(null)} onImport={onImport} />
+
+      <NovelDownloadPanel open={downloadPanelOpen} onClose={() => setDownloadPanelOpen(false)} />
 
       <MobileBottomNav active='home' />
     </div>

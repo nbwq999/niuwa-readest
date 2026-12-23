@@ -7,12 +7,12 @@ import { useEnv } from '@/context/EnvContext';
 import { useAppRouter } from '@/hooks/useAppRouter';
 import { useLibraryStore } from '@/store/libraryStore';
 import { navigateToReader } from '@/utils/nav';
-import { createTextBookFile } from '@/utils/txt';
 import { buildOnlineNovelBook, ensureOnlineNovelCover } from '@/services/niuwa/onlineNovelLibrary';
 import { onlineNovelHash } from '@/services/niuwa/onlineBookUrl';
+import { enqueueNovelDownload } from '@/services/niuwa/novelDownloadManager';
+import { eventDispatcher } from '@/utils/event';
 import {
   hasNovelBridge,
-  novelChapter,
   novelDetail,
   novelSearchAll,
   novelSites,
@@ -62,20 +62,6 @@ const NovelSearchCover: React.FC<{ item: NovelSearchItem }> = ({ item }) => {
   );
 };
 
-const CN_NUM = '零一二三四五六七八九';
-const chineseNumber = (n: number): string => {
-  if (n <= 10) return n === 10 ? '十' : CN_NUM[n]!;
-  if (n < 20) return '十' + CN_NUM[n % 10]!;
-  if (n < 100) return CN_NUM[Math.floor(n / 10)]! + '十' + (n % 10 ? CN_NUM[n % 10]! : '');
-  return String(n);
-};
-
-const chapterHeading = (index: number, title: string): string => {
-  const t = (title || '').trim();
-  if (/^第[0-9零一二三四五六七八九十百千万两]+[章节回卷]/.test(t)) return t;
-  return `第${chineseNumber(index + 1)}章 ${t || '未命名'}`;
-};
-
 export const OnlineNovelDetail: React.FC<{
   item: NovelSearchItem | null;
   onClose: () => void;
@@ -89,9 +75,6 @@ export const OnlineNovelDetail: React.FC<{
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState(0);
-  const [total, setTotal] = useState(0);
-  const [message, setMessage] = useState<string | null>(null);
   const cancelRef = useRef(false);
 
   useEffect(() => {
@@ -100,9 +83,6 @@ export const OnlineNovelDetail: React.FC<{
     setBook(null);
     setError(null);
     setBusy(false);
-    setDone(0);
-    setTotal(0);
-    setMessage(null);
     setOpeningOnline(false);
     setLoading(true);
     novelDetail(item.key, item.bookId)
@@ -122,63 +102,29 @@ export const OnlineNovelDetail: React.FC<{
 
   const startDownload = async () => {
     if (!item || !book || busy) return;
-    const chapters = book.chapters || [];
-    if (!chapters.length) {
+    if (!book.chapters || book.chapters.length === 0) {
       setError('该书籍没有可下载的章节');
       return;
     }
-    cancelRef.current = false;
     setBusy(true);
     setError(null);
-    setMessage(null);
-    setTotal(chapters.length);
-    setDone(0);
-    const texts = new Array<string>(chapters.length).fill('');
-    let cursor = 0;
-    let finished = 0;
-    let failed = 0;
-    const worker = async () => {
-      while (!cancelRef.current) {
-        const i = cursor++;
-        if (i >= chapters.length) return;
-        const ch = chapters[i]!;
-        const c = await novelChapter(item.key, item.bookId, ch);
-        if (c && c.content && c.content.trim()) {
-          texts[i] = `${chapterHeading(i, c.title || ch.title || '')}\n\n${c.content.trim()}\n`;
-        } else {
-          failed++;
-          texts[i] = `${chapterHeading(i, ch.title || '')}\n\n（本章抓取失败，请稍后在源站阅读）\n`;
-        }
-        finished++;
-        setDone(finished);
-      }
-    };
-    await Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]);
-    if (cancelRef.current) {
-      setBusy(false);
-      setMessage('已取消下载');
-      return;
-    }
-    const body =
-      `${book.title || item.title}\n作者：${book.author || item.author || '佚名'}\n\n` +
-      texts.join('\n');
     try {
-      const file = createTextBookFile(
-        body,
-        `${book.title || item.title} - ${book.author || item.author || ''}`.trim(),
-        '网络小说',
-      );
-      const ok = await onImport(file);
-      if (cancelRef.current) return;
-      if (ok) {
-        setMessage(
-          '已加入书库，可在书架中打开阅读' + (failed > 0 ? `（${failed} 章抓取失败）` : ''),
-        );
-      } else {
-        setError('导入书库失败');
-      }
+      const { book: onlineBook } = await buildOnlineNovelBook({
+        item,
+        book,
+        title: book.title || item.title,
+        author: book.author || item.author || '',
+        description: book.description || item.description || '',
+      });
+      enqueueNovelDownload(onlineBook, onImport);
+      eventDispatcher.dispatch('toast', {
+        type: 'info',
+        message: `《${onlineBook.title || item.title}》已加入下载队列，返回不会中断，可在书架搜索栏右侧下载图标查看进度`,
+        timeout: 3200,
+      });
+      onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '导入书库失败');
+      setError(err instanceof Error ? err.message : '加入下载队列失败');
     } finally {
       setBusy(false);
     }
@@ -245,53 +191,26 @@ export const OnlineNovelDetail: React.FC<{
             <div className='text-base-content/70 text-sm'>
               共 {chapters.length} 章 · {book.title}
             </div>
-            {busy && (
-              <div className='flex flex-col gap-1'>
-                <div className='text-base-content/80 text-sm'>
-                  正在下载并生成书籍 {done} / {total} 章
-                </div>
-                <progress
-                  className='progress progress-success w-full'
-                  value={done}
-                  max={Math.max(1, total)}
-                />
-              </div>
-            )}
-            {message && <div className='text-success text-sm'>{message}</div>}
             <div className='flex flex-wrap justify-end gap-2 pt-2'>
-              {busy ? (
-                <button
-                  type='button'
-                  className='btn btn-outline btn-sm'
-                  onClick={() => {
-                    cancelRef.current = true;
-                  }}
-                >
-                  取消下载
-                </button>
-              ) : (
-                <>
-                  <button type='button' className='btn btn-ghost btn-sm' onClick={onClose}>
-                    关闭
-                  </button>
-                  <button
-                    type='button'
-                    className='btn btn-outline btn-sm'
-                    onClick={() => void startDownload()}
-                    disabled={!chapters.length}
-                  >
-                    {message ? '重新下载到书库' : '下载全本到书库'}
-                  </button>
-                  <button
-                    type='button'
-                    className='btn btn-primary btn-sm'
-                    onClick={() => void startOnlineRead()}
-                    disabled={openingOnline || !chapters.length}
-                  >
-                    {openingOnline ? '正在打开阅读器…' : '在线阅读'}
-                  </button>
-                </>
-              )}
+              <button type='button' className='btn btn-ghost btn-sm' onClick={onClose}>
+                关闭
+              </button>
+              <button
+                type='button'
+                className='btn btn-outline btn-sm'
+                onClick={() => void startDownload()}
+                disabled={busy || !chapters.length}
+              >
+                {busy ? '正在加入下载队列…' : '下载全本到书库'}
+              </button>
+              <button
+                type='button'
+                className='btn btn-primary btn-sm'
+                onClick={() => void startOnlineRead()}
+                disabled={openingOnline || !chapters.length}
+              >
+                {openingOnline ? '正在打开阅读器…' : '在线阅读'}
+              </button>
             </div>
           </>
         )}
