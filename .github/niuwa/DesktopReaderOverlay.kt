@@ -23,6 +23,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.Layout
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -148,6 +149,7 @@ object DesktopOverlayManager {
     // 未固定时用户自定义的窗口宽度与正文可视高度；0 表示使用默认尺寸。
     private var customWidthPx = 0
     private var customTextHeightPx = 0
+    private var lastUnfixedTextHeight = 0
 
     // 在线阅读书籍由原生直接抓取下一章，不依赖退到后台后会被系统冻结的 WebView 定时器。
     private var onlineMode = false
@@ -218,7 +220,7 @@ object DesktopOverlayManager {
     private fun maxTextHeight(app: Context): Int =
         min((screenHeight * 0.42f).toInt(), dp(app, 300f)).coerceAtLeast(dp(app, 140f))
 
-    private fun minOverlayWidth(app: Context): Int = dp(app, 200f)
+    private fun minOverlayWidth(app: Context): Int = dp(app, 280f)
 
     private fun effectiveWidth(app: Context): Int {
         val maxW = max(minOverlayWidth(app), screenWidth - dp(app, 4f))
@@ -236,16 +238,20 @@ object DesktopOverlayManager {
     private fun applyLayoutSizing(app: Context) {
         val scroller = scrollView ?: return
         val baseTextH = if (customTextHeightPx > 0) customTextHeightPx else maxTextHeight(app)
+        val chromeDp = 180f
+        val avail = (screenHeight - dp(app, chromeDp)).coerceAtLeast(dp(app, 180f))
+        val normalTextH = baseTextH.coerceIn(dp(app, 80f), max(dp(app, 80f), avail))
         if (fixed) {
+            // 固定前后正文显示区域大小保持一致：沿用固定前正文区的高度（含用户拖动调整后的尺寸）。
+            val fixedMaxH = max(dp(app, 80f), screenHeight - dp(app, 60f))
+            val textH = (lastUnfixedTextHeight.takeIf { it > 0 } ?: normalTextH).coerceAtMost(fixedMaxH)
             scroller.layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                maxTextHeight(app),
+                textH,
             )
             settingsScroll?.visibility = View.GONE
             return
         }
-        val chromeDp = 180f
-        val avail = (screenHeight - dp(app, chromeDp)).coerceAtLeast(dp(app, 180f))
         if (settingsVisible) {
             val minText = dp(app, 100f)
             val desiredPanel = dp(app, 215f)
@@ -256,17 +262,18 @@ object DesktopOverlayManager {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 textH,
             )
+            lastUnfixedTextHeight = textH
             settingsScroll?.layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 panelH,
             )
             settingsScroll?.visibility = View.VISIBLE
         } else {
-            val textH = baseTextH.coerceIn(dp(app, 80f), max(dp(app, 80f), avail))
             scroller.layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                textH,
+                normalTextH,
             )
+            lastUnfixedTextHeight = normalTextH
             settingsScroll?.visibility = View.GONE
             settingsScroll?.layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -428,6 +435,7 @@ object DesktopOverlayManager {
         settingsVisible = false
         customWidthPx = 0
         customTextHeightPx = 0
+        lastUnfixedTextHeight = 0
         weightNormalBtn = null
         weightBoldBtn = null
         colorSwatches.clear()
@@ -623,6 +631,10 @@ object DesktopOverlayManager {
         view.setPadding(0, dp(app, 4f), 0, dp(app, 4f))
         view.includeFontPadding = false
         view.setTextIsSelectable(false)
+        // 宽度变化时按原段落（保留换行与段首缩进）自动换行，不截断、不横向滚动。
+        view.setHorizontallyScrolling(false)
+        view.isSingleLine = false
+        view.breakStrategy = Layout.BREAK_STRATEGY_HIGH_QUALITY
     }
 
     private fun appendNextChapters(count: Int) {
@@ -896,6 +908,10 @@ object DesktopOverlayManager {
                     applyLayoutSizing(app)
                     val estRootH = newH + dp(app, 180f) + panelReserve
                     p.y = p.y.coerceIn(0, max(0, screenHeight - estRootH))
+                    for (tv in chapterViews) {
+                        tv.requestLayout()
+                        tv.invalidate()
+                    }
                     root.requestLayout()
                     try {
                         wm.updateViewLayout(root, p)
@@ -1183,6 +1199,7 @@ object DesktopOverlayManager {
         val header = LinearLayout(app).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(app, 28f)
         }
         headerView = header
         val title = TextView(app).apply {
@@ -1250,7 +1267,7 @@ object DesktopOverlayManager {
             setTextColor(Color.parseColor("#A8FFFFFF"))
             maxLines = 2
             setPadding(0, dp(app, 4f), 0, dp(app, 4f))
-            text = "按住标题拖动位置 · 拖动右下角 ◢ 调整大小 · 固定后滑动阅读 · 双指长按1秒隐藏"
+            text = "按住标题拖动位置 · 拖动右下角 ◢ 调整正文区域大小 · 固定后滑动阅读 · 双指长按1秒隐藏"
         }
         infoView = info
 
@@ -1284,7 +1301,7 @@ object DesktopOverlayManager {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        val btnWidth = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        // 按钮使用固定宽度，拖动改变悬浮窗大小时按钮尺寸保持不变。
         val settingsBtn = makeActionButton(
             app, "设置", Color.WHITE, Color.parseColor("#33FFFFFF"),
         ) {
@@ -1310,14 +1327,15 @@ object DesktopOverlayManager {
         val closeBtn = makeActionButton(
             app, "退出", Color.parseColor("#FFFF6B6B"), Color.parseColor("#33FFFFFF"),
         ) { stop() }
-        controls.addView(settingsBtn, LinearLayout.LayoutParams(btnWidth).also {
-            it.setMargins(dp(app, 2f), dp(app, 8f), dp(app, 2f), 0)
+        val btnWidthPx = dp(app, 76f)
+        controls.addView(settingsBtn, LinearLayout.LayoutParams(btnWidthPx, LinearLayout.LayoutParams.WRAP_CONTENT).also {
+            it.setMargins(dp(app, 3f), dp(app, 8f), dp(app, 3f), 0)
         })
-        controls.addView(fixBtn, LinearLayout.LayoutParams(btnWidth).also {
-            it.setMargins(dp(app, 2f), dp(app, 8f), dp(app, 2f), 0)
+        controls.addView(fixBtn, LinearLayout.LayoutParams(btnWidthPx, LinearLayout.LayoutParams.WRAP_CONTENT).also {
+            it.setMargins(dp(app, 3f), dp(app, 8f), dp(app, 3f), 0)
         })
-        controls.addView(closeBtn, LinearLayout.LayoutParams(btnWidth).also {
-            it.setMargins(dp(app, 2f), dp(app, 8f), dp(app, 2f), 0)
+        controls.addView(closeBtn, LinearLayout.LayoutParams(btnWidthPx, LinearLayout.LayoutParams.WRAP_CONTENT).also {
+            it.setMargins(dp(app, 3f), dp(app, 8f), dp(app, 3f), 0)
         })
         controlsView = controls
 
@@ -1472,6 +1490,10 @@ object DesktopOverlayManager {
         } catch (_: Throwable) {
         }
         cancelTwoFingerPress()
+        for (tv in chapterViews) {
+            tv.requestLayout()
+            tv.invalidate()
+        }
         root.requestLayout()
         root.post { clampWindowToBounds(app) }
     }
@@ -1483,9 +1505,10 @@ object DesktopOverlayManager {
 
         if (fixed) {
             // 固定后：除正文和锁定按钮外全部透明不可见，并允许手指滑动正文。
-            root.setBackgroundColor(Color.TRANSPARENT)
             root.elevation = 0f
-            root.setPadding(dp(app, 6f), dp(app, 4f), dp(app, 6f), dp(app, 4f))
+            root.background = null
+            // 保留与固定前相同的内边距，确保正文显示区域的宽度也一致。
+            root.setPadding(dp(app, 14f), dp(app, 10f), dp(app, 14f), dp(app, 10f))
             columnRoot?.setPadding(0, 0, 0, 0)
             headerView?.visibility = View.VISIBLE
             (headerView as? LinearLayout)?.gravity = Gravity.END or Gravity.CENTER_VERTICAL
