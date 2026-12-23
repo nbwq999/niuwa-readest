@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import Dialog from '@/components/Dialog';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useEnv } from '@/context/EnvContext';
-import { useAppRouter } from '@/hooks/useAppRouter';
+import { useRouter } from 'next/navigation';
 import { useLibraryStore } from '@/store/libraryStore';
 import { navigateToReader } from '@/utils/nav';
 import { buildOnlineNovelBook, ensureOnlineNovelCover } from '@/services/niuwa/onlineNovelLibrary';
@@ -68,7 +68,7 @@ export const OnlineNovelDetail: React.FC<{
   onImport: (file: File) => Promise<boolean>;
 }> = ({ item, onClose, onImport }) => {
   const _ = useTranslation();
-  const router = useAppRouter();
+  const router = useRouter();
   const { appService, envConfig } = useEnv();
   const [book, setBook] = useState<NovelBook | null>(null);
   const [openingOnline, setOpeningOnline] = useState(false);

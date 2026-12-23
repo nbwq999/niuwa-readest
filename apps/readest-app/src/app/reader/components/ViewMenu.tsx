@@ -44,7 +44,6 @@ import { canToggleFullScreen, toggleFullScreen } from '@/utils/window';
 import { setCoverSpread } from '@/utils/spread';
 import MenuItem from '@/components/MenuItem';
 import Menu from '@/components/Menu';
-import DesktopModeDialog from '@/app/reader/components/DesktopModeDialog';
 import { extractDesktopReaderText, getDesktopOverlayBridge } from '@/services/niuwa/desktopOverlay';
 
 interface ViewMenuProps {
@@ -102,8 +101,6 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
   const [keepCoverSpread, setKeepCoverSpread] = useState(viewSettings!.keepCoverSpread!);
   const [applyThemeToPDF, setApplyThemeToPDF] = useState(viewSettings!.applyThemeToPDF!);
   const [rtlSpread, setRtlSpread] = useState(bookData?.bookDoc?.dir === 'rtl');
-  const [desktopDialogOpen, setDesktopDialogOpen] = useState(false);
-  const [desktopPayload, setDesktopPayload] = useState({ title: '', content: '' });
   const [desktopModeActive, setDesktopModeActive] = useState(false);
 
   useEffect(() => {
@@ -151,11 +148,11 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
       });
       return;
     }
-    setDesktopPayload({
+    setDesktopModeActive(true);
+    void eventDispatcher.dispatch('niuwa-open-desktop-mode', {
       title: bookData?.book?.title || '牛蛙小说',
       content,
     });
-    setDesktopDialogOpen(true);
   };
 
   const zoomIn = () => setZoomLevel((prev) => Math.min(prev + ZOOM_STEP, MAX_ZOOM_LEVEL));
@@ -392,343 +389,330 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
   }, [rtlSpread]);
 
   return (
-    <>
-      <Menu
-        className={clsx(
-          'view-menu dropdown-content dropdown-right no-triangle z-20 mt-1.5 border',
-          'bgcolor-base-200 shadow-2xl',
-        )}
-        style={{ marginRight: appService?.isMobile || window.innerWidth < 640 ? '-36px' : 0 }}
-        onCancel={() => setIsDropdownOpen?.(false)}
-      >
-        {bookData.bookDoc?.rendition?.layout === 'pre-paginated' && (
+    <Menu
+      className={clsx(
+        'view-menu dropdown-content dropdown-right no-triangle z-20 mt-1.5 border',
+        'bgcolor-base-200 shadow-2xl',
+      )}
+      style={{ marginRight: appService?.isMobile || window.innerWidth < 640 ? '-36px' : 0 }}
+      onCancel={() => setIsDropdownOpen?.(false)}
+    >
+      {bookData.bookDoc?.rendition?.layout === 'pre-paginated' && (
+        <>
+          <div
+            title={_('Zoom Level')}
+            className={clsx('flex items-center justify-between rounded-md')}
+          >
+            <button
+              title={_('Zoom Out')}
+              onClick={zoomOut}
+              className={clsx(
+                'hover:bg-base-300 text-base-content rounded-full p-2',
+                zoomLevel <= MIN_ZOOM_LEVEL && 'btn-disabled text-gray-400',
+              )}
+            >
+              <MdZoomOut />
+            </button>
+            <button
+              title={_('Reset Zoom')}
+              className={clsx(
+                'hover:bg-base-300 text-base-content h-8 min-h-8 w-[50%] rounded-md p-1 text-center',
+              )}
+              onClick={resetZoom}
+            >
+              {Math.round(zoomLevel)}%
+            </button>
+            <button
+              title={_('Zoom In')}
+              onClick={zoomIn}
+              className={clsx(
+                'hover:bg-base-300 text-base-content rounded-full p-2',
+                zoomLevel >= MAX_ZOOM_LEVEL && 'btn-disabled text-gray-400',
+              )}
+            >
+              <MdZoomIn />
+            </button>
+          </div>
+
+          <div
+            title={_('Contrast', { context: 'control' })}
+            className={clsx('mt-2 flex items-center justify-between rounded-md')}
+          >
+            <button
+              title={_('Decrease Contrast')}
+              onClick={decreaseContrast}
+              className={clsx(
+                'hover:bg-base-300 text-base-content rounded-full p-2',
+                contrast <= MIN_CONTRAST && 'btn-disabled text-gray-400',
+              )}
+            >
+              <MdRemove />
+            </button>
+            <button
+              title={_('Reset Contrast')}
+              className={clsx(
+                'hover:bg-base-300 text-base-content flex h-8 min-h-8 w-[50%] items-center justify-center gap-1 rounded-md p-1 text-center',
+              )}
+              onClick={resetContrast}
+            >
+              <MdContrast size={16} />
+              {Math.round(contrast)}%
+            </button>
+            <button
+              title={_('Increase Contrast')}
+              onClick={increaseContrast}
+              className={clsx(
+                'hover:bg-base-300 text-base-content rounded-full p-2',
+                contrast >= MAX_CONTRAST && 'btn-disabled text-gray-400',
+              )}
+            >
+              <MdAdd />
+            </button>
+          </div>
+
           <>
             <div
-              title={_('Zoom Level')}
-              className={clsx('flex items-center justify-between rounded-md')}
+              title={_('Zoom Mode')}
+              className={clsx('my-2 flex items-center justify-between rounded-md')}
             >
               <button
-                title={_('Zoom Out')}
-                onClick={zoomOut}
-                className={clsx(
-                  'hover:bg-base-300 text-base-content rounded-full p-2',
-                  zoomLevel <= MIN_ZOOM_LEVEL && 'btn-disabled text-gray-400',
-                )}
-              >
-                <MdZoomOut />
-              </button>
-              <button
-                title={_('Reset Zoom')}
-                className={clsx(
-                  'hover:bg-base-300 text-base-content h-8 min-h-8 w-[50%] rounded-md p-1 text-center',
-                )}
-                onClick={resetZoom}
-              >
-                {Math.round(zoomLevel)}%
-              </button>
-              <button
-                title={_('Zoom In')}
-                onClick={zoomIn}
-                className={clsx(
-                  'hover:bg-base-300 text-base-content rounded-full p-2',
-                  zoomLevel >= MAX_ZOOM_LEVEL && 'btn-disabled text-gray-400',
-                )}
-              >
-                <MdZoomIn />
-              </button>
-            </div>
-
-            <div
-              title={_('Contrast', { context: 'control' })}
-              className={clsx('mt-2 flex items-center justify-between rounded-md')}
-            >
-              <button
-                title={_('Decrease Contrast')}
-                onClick={decreaseContrast}
-                className={clsx(
-                  'hover:bg-base-300 text-base-content rounded-full p-2',
-                  contrast <= MIN_CONTRAST && 'btn-disabled text-gray-400',
-                )}
-              >
-                <MdRemove />
-              </button>
-              <button
-                title={_('Reset Contrast')}
-                className={clsx(
-                  'hover:bg-base-300 text-base-content flex h-8 min-h-8 w-[50%] items-center justify-center gap-1 rounded-md p-1 text-center',
-                )}
-                onClick={resetContrast}
-              >
-                <MdContrast size={16} />
-                {Math.round(contrast)}%
-              </button>
-              <button
-                title={_('Increase Contrast')}
-                onClick={increaseContrast}
-                className={clsx(
-                  'hover:bg-base-300 text-base-content rounded-full p-2',
-                  contrast >= MAX_CONTRAST && 'btn-disabled text-gray-400',
-                )}
-              >
-                <MdAdd />
-              </button>
-            </div>
-
-            <>
-              <div
-                title={_('Zoom Mode')}
-                className={clsx('my-2 flex items-center justify-between rounded-md')}
-              >
-                <button
-                  title={_('Single Page')}
-                  onClick={() => {
-                    chooseSpreadMode('none');
-                    if (isScrolledMode) setScrolledMode(false);
-                  }}
-                  className={clsx(
-                    'hover:bg-base-300 text-base-content rounded-full p-2',
-                    !isScrolledMode && shownSpreadMode === 'none' && 'bg-base-300/75',
-                  )}
-                >
-                  <TbColumns1 />
-                </button>
-                <button
-                  title={_('Auto Spread')}
-                  onClick={() => {
-                    chooseSpreadMode('auto');
-                    if (isScrolledMode) setScrolledMode(false);
-                  }}
-                  className={clsx(
-                    'hover:bg-base-300 text-base-content rounded-full p-2',
-                    !isScrolledMode && shownSpreadMode === 'auto' && 'bg-base-300/75',
-                  )}
-                >
-                  <TbColumns2 />
-                </button>
-                <button
-                  title={_('Vertical Scrolling')}
-                  onClick={() => {
-                    setScrolledDirection('vertical');
-                    if (!isScrolledMode) setScrolledMode(true);
-                  }}
-                  className={clsx(
-                    'hover:bg-base-300 text-base-content rounded-full p-2',
-                    isScrolledMode && scrolledDirection === 'vertical' && 'bg-base-300/75',
-                  )}
-                >
-                  <TbCarouselVertical />
-                </button>
-                <button
-                  title={_('Horizontal Scrolling')}
-                  onClick={() => {
-                    setScrolledDirection('horizontal');
-                    if (!isScrolledMode) setScrolledMode(true);
-                  }}
-                  className={clsx(
-                    'hover:bg-base-300 text-base-content rounded-full p-2',
-                    isScrolledMode && scrolledDirection === 'horizontal' && 'bg-base-300/75',
-                  )}
-                >
-                  <TbCarouselHorizontal />
-                </button>
-                <div className='bg-base-300 mx-2 h-6 w-[1px]' />
-                <button
-                  title={_('Fit Page')}
-                  onClick={setZoomMode.bind(null, 'fit-page')}
-                  className={clsx(
-                    'hover:bg-base-300 text-base-content rounded-full p-2',
-                    zoomMode === 'fit-page' && 'bg-base-300/75',
-                  )}
-                >
-                  <IoMdExpand />
-                </button>
-                <button
-                  title={_('Fit Width')}
-                  onClick={setZoomMode.bind(null, 'fit-width')}
-                  className={clsx(
-                    'hover:bg-base-300 text-base-content rounded-full p-2',
-                    zoomMode === 'fit-width' && 'bg-base-300/75',
-                  )}
-                >
-                  <TbArrowAutofitWidth />
-                </button>
-              </div>
-
-              <MenuItem
-                label={_('Separate Cover Page')}
-                Icon={keepCoverSpread ? MdCheck : undefined}
-                onClick={() => setKeepCoverSpread(!keepCoverSpread)}
-                disabled={isScrolledMode || shownSpreadMode === 'none'}
-              />
-              <MenuItem
-                label={_('Right-to-Left Pages')}
-                Icon={rtlSpread ? MdCheck : undefined}
-                onClick={() => setRtlSpread(!rtlSpread)}
-              />
-              <MenuItem
-                label={_('Lock Horizontal Panning')}
-                toggled={lockHorizontalPan}
-                onClick={toggleLockHorizontalPan}
-                // Horizontal scrolling reads along the x axis, so locking it there
-                // would strand the reader on one page.
-                disabled={isScrolledMode && scrolledDirection === 'horizontal'}
-              />
-            </>
-            <hr aria-hidden='true' className='border-base-300 my-1' />
-          </>
-        )}
-
-        <MenuItem
-          label='桌面模式'
-          Icon={desktopModeActive ? MdCheck : undefined}
-          onClick={handleToggleDesktopMode}
-        />
-
-        {!bookData.isFixedLayout && (
-          <MenuItem
-            label={_('Scrolled Mode')}
-            shortcut='Shift+J'
-            Icon={isScrolledMode ? MdCheck : undefined}
-            onClick={toggleScrolledMode}
-          />
-        )}
-
-        <MenuItem
-          label={_('Auto Scroll')}
-          shortcut='Shift+A'
-          Icon={viewState?.autoScrollEnabled ? MdCheck : undefined}
-          onClick={toggleAutoScroll}
-          // Paginated reflowable pages are wiped in (#7575).
-          disabled={!isScrolledMode && bookData.isFixedLayout}
-        />
-
-        {bookData.book?.format === 'PDF' && appService?.supportsCanvasContext2DFilter && (
-          <MenuItem
-            label={_('Apply Theme Colors')}
-            Icon={applyThemeToPDF ? MdCheck : undefined}
-            onClick={() => setApplyThemeToPDF(!applyThemeToPDF)}
-          />
-        )}
-
-        <hr aria-hidden='true' className='border-base-300 my-1' />
-
-        {bookData.isFixedLayout ? (
-          <>
-            <MenuItem label={_('Webtoon Mode')} toggled={webtoonMode} onClick={toggleWebtoonMode} />
-            {bookData.book?.format === 'CBZ' && (
-              <MenuItem
-                label={_('Trim White Margins')}
-                buttonClass='min-h-11'
-                toggled={!!viewSettings.trimComicMargins}
+                title={_('Single Page')}
                 onClick={() => {
-                  const trim = !viewSettings.trimComicMargins;
-                  saveViewSettings(envConfig, bookKey, 'trimComicMargins', trim, true, false);
+                  chooseSpreadMode('none');
+                  if (isScrolledMode) setScrolledMode(false);
                 }}
-              />
-            )}
-            {/* A PDF's text layer reads like any book's text (#8182). */}
-            {bookData.book?.format === 'PDF' && (
-              <MenuItem
-                label={_('Speed Reading Mode')}
-                shortcut='Shift+V'
-                onClick={handleStartRSVP}
-              />
-            )}
-          </>
-        ) : (
-          <>
+                className={clsx(
+                  'hover:bg-base-300 text-base-content rounded-full p-2',
+                  !isScrolledMode && shownSpreadMode === 'none' && 'bg-base-300/75',
+                )}
+              >
+                <TbColumns1 />
+              </button>
+              <button
+                title={_('Auto Spread')}
+                onClick={() => {
+                  chooseSpreadMode('auto');
+                  if (isScrolledMode) setScrolledMode(false);
+                }}
+                className={clsx(
+                  'hover:bg-base-300 text-base-content rounded-full p-2',
+                  !isScrolledMode && shownSpreadMode === 'auto' && 'bg-base-300/75',
+                )}
+              >
+                <TbColumns2 />
+              </button>
+              <button
+                title={_('Vertical Scrolling')}
+                onClick={() => {
+                  setScrolledDirection('vertical');
+                  if (!isScrolledMode) setScrolledMode(true);
+                }}
+                className={clsx(
+                  'hover:bg-base-300 text-base-content rounded-full p-2',
+                  isScrolledMode && scrolledDirection === 'vertical' && 'bg-base-300/75',
+                )}
+              >
+                <TbCarouselVertical />
+              </button>
+              <button
+                title={_('Horizontal Scrolling')}
+                onClick={() => {
+                  setScrolledDirection('horizontal');
+                  if (!isScrolledMode) setScrolledMode(true);
+                }}
+                className={clsx(
+                  'hover:bg-base-300 text-base-content rounded-full p-2',
+                  isScrolledMode && scrolledDirection === 'horizontal' && 'bg-base-300/75',
+                )}
+              >
+                <TbCarouselHorizontal />
+              </button>
+              <div className='bg-base-300 mx-2 h-6 w-[1px]' />
+              <button
+                title={_('Fit Page')}
+                onClick={setZoomMode.bind(null, 'fit-page')}
+                className={clsx(
+                  'hover:bg-base-300 text-base-content rounded-full p-2',
+                  zoomMode === 'fit-page' && 'bg-base-300/75',
+                )}
+              >
+                <IoMdExpand />
+              </button>
+              <button
+                title={_('Fit Width')}
+                onClick={setZoomMode.bind(null, 'fit-width')}
+                className={clsx(
+                  'hover:bg-base-300 text-base-content rounded-full p-2',
+                  zoomMode === 'fit-width' && 'bg-base-300/75',
+                )}
+              >
+                <TbArrowAutofitWidth />
+              </button>
+            </div>
+
             <MenuItem
-              label={_('Paragraph Mode')}
-              shortcut='Shift+P'
-              Icon={isParagraphMode ? MdCheck : undefined}
-              onClick={toggleParagraphMode}
+              label={_('Separate Cover Page')}
+              Icon={keepCoverSpread ? MdCheck : undefined}
+              onClick={() => setKeepCoverSpread(!keepCoverSpread)}
+              disabled={isScrolledMode || shownSpreadMode === 'none'}
             />
+            <MenuItem
+              label={_('Right-to-Left Pages')}
+              Icon={rtlSpread ? MdCheck : undefined}
+              onClick={() => setRtlSpread(!rtlSpread)}
+            />
+            <MenuItem
+              label={_('Lock Horizontal Panning')}
+              toggled={lockHorizontalPan}
+              onClick={toggleLockHorizontalPan}
+              // Horizontal scrolling reads along the x axis, so locking it there
+              // would strand the reader on one page.
+              disabled={isScrolledMode && scrolledDirection === 'horizontal'}
+            />
+          </>
+          <hr aria-hidden='true' className='border-base-300 my-1' />
+        </>
+      )}
+
+      <MenuItem
+        label='桌面模式'
+        Icon={desktopModeActive ? MdCheck : undefined}
+        onClick={handleToggleDesktopMode}
+      />
+
+      {!bookData.isFixedLayout && (
+        <MenuItem
+          label={_('Scrolled Mode')}
+          shortcut='Shift+J'
+          Icon={isScrolledMode ? MdCheck : undefined}
+          onClick={toggleScrolledMode}
+        />
+      )}
+
+      <MenuItem
+        label={_('Auto Scroll')}
+        shortcut='Shift+A'
+        Icon={viewState?.autoScrollEnabled ? MdCheck : undefined}
+        onClick={toggleAutoScroll}
+        // Paginated reflowable pages are wiped in (#7575).
+        disabled={!isScrolledMode && bookData.isFixedLayout}
+      />
+
+      {bookData.book?.format === 'PDF' && appService?.supportsCanvasContext2DFilter && (
+        <MenuItem
+          label={_('Apply Theme Colors')}
+          Icon={applyThemeToPDF ? MdCheck : undefined}
+          onClick={() => setApplyThemeToPDF(!applyThemeToPDF)}
+        />
+      )}
+
+      <hr aria-hidden='true' className='border-base-300 my-1' />
+
+      {bookData.isFixedLayout ? (
+        <>
+          <MenuItem label={_('Webtoon Mode')} toggled={webtoonMode} onClick={toggleWebtoonMode} />
+          {bookData.book?.format === 'CBZ' && (
+            <MenuItem
+              label={_('Trim White Margins')}
+              buttonClass='min-h-11'
+              toggled={!!viewSettings.trimComicMargins}
+              onClick={() => {
+                const trim = !viewSettings.trimComicMargins;
+                saveViewSettings(envConfig, bookKey, 'trimComicMargins', trim, true, false);
+              }}
+            />
+          )}
+          {/* A PDF's text layer reads like any book's text (#8182). */}
+          {bookData.book?.format === 'PDF' && (
             <MenuItem
               label={_('Speed Reading Mode')}
               shortcut='Shift+V'
               onClick={handleStartRSVP}
             />
-          </>
-        )}
+          )}
+        </>
+      ) : (
+        <>
+          <MenuItem
+            label={_('Paragraph Mode')}
+            shortcut='Shift+P'
+            Icon={isParagraphMode ? MdCheck : undefined}
+            onClick={toggleParagraphMode}
+          />
+          <MenuItem label={_('Speed Reading Mode')} shortcut='Shift+V' onClick={handleStartRSVP} />
+        </>
+      )}
 
-        <hr aria-hidden='true' className='border-base-300 my-1' />
+      <hr aria-hidden='true' className='border-base-300 my-1' />
 
-        <MenuItem
-          label={syncStatus.label}
-          description={
-            // Which provider the status belongs to. Only worth saying when a
-            // third-party backend is in play — with Readest Cloud alone the row
-            // means what it always meant.
-            syncStatus.providers.length > 1
-              ? // Several names in full would overrun the row; show a count.
-                // `count` (not a plain var) so i18next applies each locale's
-                // plural rule.
-                _('Synced via {{count}} providers', { count: syncStatus.providers.length })
-              : syncStatus.providers[0] && syncStatus.providers[0].kind !== 'readest'
-                ? _('Synced via {{provider}}', { provider: syncStatus.providers[0].name })
-                : undefined
-          }
-          Icon={syncStatus.needsSignIn || syncStatus.failed ? MdSyncProblem : MdSync}
-          iconClassName={
-            syncStatus.syncing || (user && viewState?.syncing) ? 'animate-reverse-spin' : ''
-          }
-          onClick={handleSync}
-          siblings={
-            <button
-              aria-label={_('Sync Info')}
-              title={_('Sync Info')}
-              className='hover:bg-base-300 text-base-content/70 mx-1 rounded-md px-2'
-              onClick={() => {
-                setIsDropdownOpen?.(false);
-                onShowMetaHashDialog?.();
-              }}
-            >
-              <MdInfoOutline size={16} />
-            </button>
-          }
-        />
-
-        <hr aria-hidden='true' className='border-base-300 my-1' />
-
-        {canToggleFullScreen(appService) && (
-          <MenuItem label={_('Fullscreen')} onClick={handleFullScreen} />
-        )}
-        <MenuItem
-          label={
-            themeMode === 'dark'
-              ? _('Dark Mode')
-              : themeMode === 'light'
-                ? _('Light Mode')
-                : themeMode === 'ambient'
-                  ? _('Ambient Mode')
-                  : _('Auto Mode')
-          }
-          Icon={
-            themeMode === 'dark'
-              ? BiMoon
-              : themeMode === 'light'
-                ? BiSun
-                : themeMode === 'ambient'
-                  ? MdOutlineSensors
-                  : TbSunMoon
-          }
-          onClick={cycleThemeMode}
-        />
-        <MenuItem label={_('Reading Statistics')} Icon={PiChartBar} onClick={openReadingStats} />
-        <MenuItem label={_('Vocabulary')} Icon={PiCardsThree} onClick={openVocabulary} />
-        <MenuItem label={_('Settings')} Icon={PiGear} onClick={openSettingsDialog} />
-        <hr aria-hidden='true' className='border-base-300 my-1' />
-
-        <MenuItem label={_('Share Book')} Icon={IoShareOutline} onClick={handleShare} />
-      </Menu>
-      <DesktopModeDialog
-        open={desktopDialogOpen}
-        title={desktopPayload.title}
-        content={desktopPayload.content}
-        onClose={() => setDesktopDialogOpen(false)}
-        onStarted={() => setDesktopModeActive(true)}
+      <MenuItem
+        label={syncStatus.label}
+        description={
+          // Which provider the status belongs to. Only worth saying when a
+          // third-party backend is in play — with Readest Cloud alone the row
+          // means what it always meant.
+          syncStatus.providers.length > 1
+            ? // Several names in full would overrun the row; show a count.
+              // `count` (not a plain var) so i18next applies each locale's
+              // plural rule.
+              _('Synced via {{count}} providers', { count: syncStatus.providers.length })
+            : syncStatus.providers[0] && syncStatus.providers[0].kind !== 'readest'
+              ? _('Synced via {{provider}}', { provider: syncStatus.providers[0].name })
+              : undefined
+        }
+        Icon={syncStatus.needsSignIn || syncStatus.failed ? MdSyncProblem : MdSync}
+        iconClassName={
+          syncStatus.syncing || (user && viewState?.syncing) ? 'animate-reverse-spin' : ''
+        }
+        onClick={handleSync}
+        siblings={
+          <button
+            aria-label={_('Sync Info')}
+            title={_('Sync Info')}
+            className='hover:bg-base-300 text-base-content/70 mx-1 rounded-md px-2'
+            onClick={() => {
+              setIsDropdownOpen?.(false);
+              onShowMetaHashDialog?.();
+            }}
+          >
+            <MdInfoOutline size={16} />
+          </button>
+        }
       />
-    </>
+
+      <hr aria-hidden='true' className='border-base-300 my-1' />
+
+      {canToggleFullScreen(appService) && (
+        <MenuItem label={_('Fullscreen')} onClick={handleFullScreen} />
+      )}
+      <MenuItem
+        label={
+          themeMode === 'dark'
+            ? _('Dark Mode')
+            : themeMode === 'light'
+              ? _('Light Mode')
+              : themeMode === 'ambient'
+                ? _('Ambient Mode')
+                : _('Auto Mode')
+        }
+        Icon={
+          themeMode === 'dark'
+            ? BiMoon
+            : themeMode === 'light'
+              ? BiSun
+              : themeMode === 'ambient'
+                ? MdOutlineSensors
+                : TbSunMoon
+        }
+        onClick={cycleThemeMode}
+      />
+      <MenuItem label={_('Reading Statistics')} Icon={PiChartBar} onClick={openReadingStats} />
+      <MenuItem label={_('Vocabulary')} Icon={PiCardsThree} onClick={openVocabulary} />
+      <MenuItem label={_('Settings')} Icon={PiGear} onClick={openSettingsDialog} />
+      <hr aria-hidden='true' className='border-base-300 my-1' />
+
+      <MenuItem label={_('Share Book')} Icon={IoShareOutline} onClick={handleShare} />
+    </Menu>
   );
 };
 

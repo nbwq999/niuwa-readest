@@ -20,7 +20,7 @@ import NovelDownloadPanel from './NovelDownloadPanel';
 import { useNovelDownloads } from '@/services/niuwa/novelDownloadManager';
 import BookCover from '@/components/BookCover';
 import { useLibraryStore } from '@/store/libraryStore';
-import { useAppRouter } from '@/hooks/useAppRouter';
+import { useRouter } from 'next/navigation';
 import { navigateToReader } from '@/utils/nav';
 import { isOnlineNovelBook } from '@/services/niuwa/onlineBookUrl';
 import { createBookFilter } from '../utils/libraryUtils';
@@ -719,7 +719,7 @@ const DiscoverySection: React.FC<{ onSelect: (book: NovelDiscoveryBook) => void 
 const HomeScreen: React.FC<HomeScreenProps> = ({ onImport }) => {
   const { appService } = useEnv();
   const { safeAreaInsets, systemUIVisible, statusBarHeight } = useThemeStore();
-  const router = useAppRouter();
+  const router = useRouter();
   const libraryBooks = useLibraryStore((state) => state.library);
   const libraryLoaded = useLibraryStore((state) => state.libraryLoaded);
   const setLibrary = useLibraryStore((state) => state.setLibrary);
