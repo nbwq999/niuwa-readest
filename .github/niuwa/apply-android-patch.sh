@@ -11,6 +11,19 @@ NIUWA="$ROOT/.github/niuwa"
 mkdir -p "$GEN/app/libs" "$GEN/app/keystore"
 cp "$NIUWA/novelcore.aar" "$GEN/app/libs/novelcore.aar"
 cp "$NIUWA/NovelBridge.kt" "$GEN/app/src/main/java/com/bilingify/readest/NovelBridge.kt"
+cp "$NIUWA/DesktopReaderOverlay.kt" "$GEN/app/src/main/java/com/bilingify/readest/DesktopReaderOverlay.kt"
+mkdir -p "$GEN/app/src/main/res/xml"
+cat > "$GEN/app/src/main/res/xml/niuwa_accessibility_service.xml" <<'XML'
+<?xml version="1.0" encoding="utf-8"?>
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault|flagRequestFilterKeyEvents"
+    android:canRequestFilterKeyEvents="true"
+    android:canRetrieveWindowContent="false"
+    android:description="@string/niuwa_accessibility_desc"
+    android:notificationTimeout="100" />
+XML
+
 
 # 生成临时签名 keystore（CI 用，不依赖外部密钥）
 KS="$GEN/app/keystore/niuwa.jks"
@@ -54,6 +67,8 @@ open(p, 'w', encoding='utf-8').write(s)
 
 sp = os.path.join(gen, 'app/src/main/res/values/strings.xml')
 ss = open(sp, encoding='utf-8').read().replace('"Readest"', '"牛蛙小说"')
+if 'niuwa_accessibility_desc' not in ss:
+    ss = ss.replace('</resources>', '    <string name="niuwa_accessibility_desc">用于桌面模式固定悬浮窗后，通过音量上/下键翻页</string>\n</resources>', 1)
 open(sp, 'w', encoding='utf-8').write(ss)
 
 # ---------- 保留官方 MainActivity，只做增量修补 ----------
@@ -68,7 +83,8 @@ if 'import android.widget.Toast' not in ms:
 needle = '    override fun onWebViewCreate(webView: WebView) {\n        wv = webView\n'
 assert needle in ms, 'onWebViewCreate anchor not found'
 if 'addJavascriptInterface(NovelBridge()' not in ms:
-    bridge_line = '        try { webView.addJavascriptInterface(NovelBridge(), "NovelBridge") } catch (_: Throwable) {}\n'
+    bridge_line = ('        try { webView.addJavascriptInterface(NovelBridge(), "NovelBridge") } catch (_: Throwable) {}\n'
+                   '        try { webView.addJavascriptInterface(NovelOverlayBridge(applicationContext), "NovelOverlay") } catch (_: Throwable) {}\n')
     ms = ms.replace(needle, needle + bridge_line, 1)
 
 # 2) 统一返回逻辑：优先交 JS（阅读器/弹窗），其次 WebView 历史后退，最后 2 秒内再返回一次才退出桌面
