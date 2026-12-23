@@ -97,7 +97,6 @@ import TaggingModal from './TaggingModal';
 import SetStatusAlert from './SetStatusAlert';
 import { useOpenBook } from '../hooks/useOpenBook';
 import LibrarySearchResults from './LibrarySearchResults';
-import OnlineNovelSearch from './OnlineNovelSearch';
 
 export interface ContentSearchRequest {
   query: string;
@@ -1354,9 +1353,6 @@ const Bookshelf: React.FC<BookshelfProps> = ({
       aria-label={_('Bookshelf')}
       className='bookshelf flex min-h-0 grow flex-col focus:outline-hidden'
     >
-      {!contentSearch?.query.trim() && queryTerm && handleImportOnlineBook && (
-        <OnlineNovelSearch query={queryTerm} onImport={handleImportOnlineBook} />
-      )}
       {!contentSearch?.query.trim() && queryTerm && (
         <div className='flex shrink-0 justify-center px-4 pb-2'>
           <button

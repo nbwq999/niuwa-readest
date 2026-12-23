@@ -12,9 +12,15 @@ import {
 } from 'react-icons/md';
 import { useEnv } from '@/context/EnvContext';
 import { useThemeStore } from '@/store/themeStore';
-import { OnlineNovelDetail } from './OnlineNovelSearch';
+import OnlineNovelSearch, { OnlineNovelDetail } from './OnlineNovelSearch';
 import ArchiveShelf from './ArchiveShelf';
 import MobileBottomNav from '@/components/MobileBottomNav';
+import BookCover from '@/components/BookCover';
+import { useLibraryStore } from '@/store/libraryStore';
+import { useAppRouter } from '@/hooks/useAppRouter';
+import { navigateToReader } from '@/utils/nav';
+import { isOnlineNovelBook } from '@/services/niuwa/onlineBookUrl';
+import { createBookFilter } from '../utils/libraryUtils';
 import {
   hasNovelBridge,
   hasNovelDiscovery,
@@ -710,6 +716,10 @@ const DiscoverySection: React.FC<{ onSelect: (book: NovelDiscoveryBook) => void 
 const HomeScreen: React.FC<HomeScreenProps> = ({ onImport }) => {
   const { appService } = useEnv();
   const { safeAreaInsets, systemUIVisible, statusBarHeight } = useThemeStore();
+  const router = useAppRouter();
+  const libraryBooks = useLibraryStore((state) => state.library);
+  const libraryLoaded = useLibraryStore((state) => state.libraryLoaded);
+  const setLibrary = useLibraryStore((state) => state.setLibrary);
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<NovelSearchItem | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -718,7 +728,33 @@ const HomeScreen: React.FC<HomeScreenProps> = ({ onImport }) => {
     ? Math.max(safeAreaInsets?.top || 0, systemUIVisible ? statusBarHeight : 0)
     : 0;
 
+  // 冷启动直接进入首页时也要先加载书架，才能搜索书库藏书（含在线阅读）。
+  useEffect(() => {
+    if (!appService || libraryLoaded) return;
+    let cancelled = false;
+    void appService
+      .loadLibraryBooks()
+      .then((books) => {
+        if (!cancelled) setLibrary(books);
+      })
+      .catch((err) => {
+        console.warn('Failed to load library for home search:', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [appService, libraryLoaded, setLibrary]);
+
   const searchQuery = query.trim();
+  const shelfMatches = useMemo(() => {
+    if (!searchQuery) return [];
+    const matches = createBookFilter(searchQuery);
+    return libraryBooks.filter((book) => matches(book));
+  }, [libraryBooks, searchQuery]);
+
+  const openShelfBook = (bookHash: string) => {
+    navigateToReader(router, [bookHash]);
+  };
 
   return (
     <div className='home-page bg-base-100 text-base-content relative flex min-h-0 flex-1 flex-col overflow-hidden'>
@@ -748,10 +784,11 @@ const HomeScreen: React.FC<HomeScreenProps> = ({ onImport }) => {
             <MdSearch className='text-base-content/45 pointer-events-none absolute left-3.5 h-5 w-5' />
             <input
               ref={inputRef}
-              type='search'
+              type='text'
+              inputMode='search'
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder='搜索书名、作者，全网找书…'
+              placeholder='搜索书架藏书、全网小说…'
               enterKeyHint='search'
               className='bg-base-200/90 text-base-content placeholder:text-base-content/40 h-11 w-full rounded-2xl border-0 pr-10 pl-10 text-sm outline-none focus:ring-2 focus:ring-primary/35'
             />
@@ -772,13 +809,74 @@ const HomeScreen: React.FC<HomeScreenProps> = ({ onImport }) => {
           {hasNovelBridge() && !searchQuery && (
             <div className='text-base-content/45 mt-2 flex items-center gap-1 px-1 text-[10px]'>
               <MdOutlineLibraryBooks className='h-3.5 w-3.5' />
-              输入关键词即可同时搜索内置书源，也可直接阅读
+              先搜书架藏书（含在线阅读），再搜内置全网书源
             </div>
           )}
         </header>
 
         {searchQuery && (
           <div className='mb-2'>
+            <section className='px-4 pb-3'>
+              <div className='flex items-center justify-between pb-2'>
+                <div className='text-base-content text-sm font-bold'>书架中的匹配</div>
+                <span className='text-base-content/50 text-[11px]'>
+                  {shelfMatches.length > 0 ? `${shelfMatches.length} 本` : '书架藏书（含在线阅读）'}
+                </span>
+              </div>
+              {shelfMatches.length === 0 ? (
+                <div className='border-base-200 bg-base-100 text-base-content/50 rounded-xl border px-3 py-4 text-center text-xs'>
+                  书架中没有匹配的书籍，可从下方全网书源中查找
+                </div>
+              ) : (
+                <div className='grid grid-cols-3 gap-x-3 gap-y-4'>
+                  {shelfMatches.map((book) => {
+                    const online = isOnlineNovelBook(book);
+                    const onlineSource = book.metadata?.onlineNovel?.sourceName?.trim() || '';
+                    const percent =
+                      book.progress && book.progress[1] > 0
+                        ? Math.round((book.progress[0] / book.progress[1]) * 100)
+                        : null;
+                    return (
+                      <button
+                        key={book.hash}
+                        type='button'
+                        onClick={() => openShelfBook(book.hash)}
+                        className='active:opacity-80 flex min-w-0 flex-col text-left'
+                      >
+                        <span className='border-base-200 bg-base-200/70 relative block aspect-[28/41] w-full overflow-hidden rounded-lg border shadow-sm'>
+                          <BookCover
+                            mode='grid'
+                            book={book}
+                            coverFit='crop'
+                            showSpine={false}
+                            imageClassName='rounded-lg'
+                          />
+                          {(online || percent !== null) && (
+                            <span className='pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-1 bg-gradient-to-t from-black/70 to-transparent px-1 pb-1 pt-4 text-[9px] text-white'>
+                              {online ? (
+                                <span className='max-w-full truncate'>
+                                  {onlineSource ? `在线阅读 · ${onlineSource}` : '在线阅读'}
+                                </span>
+                              ) : (
+                                <span />
+                              )}
+                              {percent !== null && <span className='shrink-0'>{percent}%</span>}
+                            </span>
+                          )}
+                        </span>
+                        <span className='text-base-content mt-1.5 line-clamp-2 text-xs font-semibold leading-snug'>
+                          {book.title || '未命名书籍'}
+                        </span>
+                        <span className='text-base-content/55 mt-0.5 truncate text-[10px]'>
+                          {(book.author || '').trim() || '未知作者'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
             <div className='text-base-content px-4 pb-1 text-sm font-bold'>全网搜索</div>
             <OnlineNovelSearch query={searchQuery} onImport={onImport} />
           </div>
