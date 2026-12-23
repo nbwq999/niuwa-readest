@@ -45,7 +45,6 @@ import { setCoverSpread } from '@/utils/spread';
 import MenuItem from '@/components/MenuItem';
 import Menu from '@/components/Menu';
 import { extractDesktopReaderText, getDesktopOverlayBridge } from '@/services/niuwa/desktopOverlay';
-import { isOnlineNovelBook } from '@/services/niuwa/onlineBookUrl';
 
 interface ViewMenuProps {
   bookKey: string;
@@ -145,9 +144,7 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
       message: '正在载入全书内容…',
       timeout: 1800,
     });
-    const extracted = await extractDesktopReaderText(view, {
-      online: isOnlineNovelBook(bookData?.book),
-    });
+    const extracted = await extractDesktopReaderText(view);
     if (!extracted.text) {
       eventDispatcher.dispatch('toast', {
         type: 'error',

@@ -28,6 +28,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
+import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -37,6 +38,11 @@ import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+
+object NiuwaWebHost {
+    @Volatile
+    var webView: WebView? = null
+}
 
 /**
  * 牛蛙小说桌面模式：把整本小说做成可滚动悬浮窗。
@@ -169,9 +175,9 @@ object DesktopOverlayManager {
                 serifFont = fontObj.optString("serifFont", "")
                 sansSerifFont = fontObj.optString("sansSerifFont", "")
                 val fs = fontObj.optDouble("fontSize", 18.0).toFloat()
-                if (fs > 4f && fs < 80f) readerDefaultFontSize = fs
+                if (fs.isFinite() && fs > 4f && fs < 80f) readerDefaultFontSize = fs
                 val lh = fontObj.optDouble("lineHeight", 1.45).toFloat()
-                if (lh > 0.5f && lh < 5f) readerDefaultLineHeight = lh
+                if (lh.isFinite() && lh > 0.5f && lh < 5f) readerDefaultLineHeight = lh
                 readerDefaultBold = fontObj.optInt("fontWeight", 400) >= 600
             }
         } catch (_: Throwable) {
@@ -325,10 +331,20 @@ object DesktopOverlayManager {
 
     private fun loadStylePrefs(app: Context) {
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val defSize = readerDefaultFontSize.coerceIn(12f, 36f)
-        val defLine = readerDefaultLineHeight.coerceIn(1.0f, 2.4f)
-        fontSize = prefs.getFloat(KEY_FONT_SIZE, defSize).coerceIn(12f, 36f)
-        lineHeight = prefs.getFloat(KEY_LINE_HEIGHT, defLine).coerceIn(1.0f, 2.4f)
+        val defSize = if (readerDefaultFontSize.isFinite()) {
+            readerDefaultFontSize.coerceIn(12f, 36f)
+        } else {
+            18f
+        }
+        val defLine = if (readerDefaultLineHeight.isFinite()) {
+            readerDefaultLineHeight.coerceIn(1.0f, 2.4f)
+        } else {
+            1.45f
+        }
+        val savedSize = prefs.getFloat(KEY_FONT_SIZE, defSize)
+        fontSize = if (savedSize.isFinite()) savedSize.coerceIn(12f, 36f) else defSize
+        val savedLine = prefs.getFloat(KEY_LINE_HEIGHT, defLine)
+        lineHeight = if (savedLine.isFinite()) savedLine.coerceIn(1.0f, 2.4f) else defLine
         textColor = prefs.getInt(KEY_TEXT_COLOR, Color.WHITE)
         bold = prefs.getBoolean(KEY_BOLD, readerDefaultBold)
     }
@@ -438,9 +454,21 @@ object DesktopOverlayManager {
                     if (!hidden && running) maybeLoadMore()
                 }
             } else if (!streamDone) {
+                val wasAwaiting = awaitingMore
                 awaitingMore = true
                 updateLoadMoreHint()
+                if (!wasAwaiting) requestJsMoreChapters()
             }
+        }
+    }
+
+    private fun requestJsMoreChapters() {
+        try {
+            NiuwaWebHost.webView?.evaluateJavascript(
+                "try{if(window.__niuwaOverlayNeedMore)window.__niuwaOverlayNeedMore();}catch(e){}",
+                null,
+            )
+        } catch (_: Throwable) {
         }
     }
 
@@ -641,6 +669,25 @@ object DesktopOverlayManager {
     }
 
     private fun showWindow(app: Context, startFixed: Boolean) {
+        try {
+            showWindowInternal(app, startFixed)
+        } catch (t: Throwable) {
+            running = false
+            fixed = false
+            hidden = false
+            removeAllWindows()
+            try {
+                Toast.makeText(
+                    app,
+                    "桌面悬浮窗创建失败：${t.message ?: t.javaClass.simpleName}",
+                    Toast.LENGTH_LONG,
+                ).show()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun showWindowInternal(app: Context, startFixed: Boolean) {
         if (!running) return
         removeAllWindows()
         loadStylePrefs(app)
@@ -712,7 +759,12 @@ object DesktopOverlayManager {
         scrollView = scroller
         contentContainer = container
         scroller.setOnScrollChangeListener { _, _, _, _, _ ->
-            if (!hidden) maybeLoadMore()
+            if (!hidden) {
+                try {
+                    maybeLoadMore()
+                } catch (_: Throwable) {
+                }
+            }
         }
         // 固定时在正文区域长按 2 秒隐藏悬浮窗；不消费事件，滑动仍由 ScrollView 处理。
         attachLongPress(scroller) {
@@ -866,7 +918,10 @@ object DesktopOverlayManager {
             applyModeVisual(app)
         }
         scroller.post {
-            maybeLoadMore()
+            try {
+                maybeLoadMore()
+            } catch (_: Throwable) {
+            }
             if (savedScrollY > 0) scroller.scrollTo(0, savedScrollY)
         }
     }

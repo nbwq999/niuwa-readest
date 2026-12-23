@@ -109,8 +109,6 @@ const extractDocumentText = (doc: Document | null | undefined): string => {
   return cleanReaderText(text);
 };
 
-const MAX_DESKTOP_TEXT_CHARS = 4_000_000;
-
 type DesktopSection = {
   linear?: string;
   createDocument?: () => Promise<Document>;
@@ -155,8 +153,9 @@ const stopStreamTimer = () => {
 };
 
 /**
- * 在线阅读书籍按需拉取章节：开始桌面模式时只取当前章节，之后悬浮窗滚到末尾时
- * 再分批请求后续章节并追加，避免一打开桌面模式就下载全本。
+ * 桌面悬浮窗按需拉取后续章节：开始桌面模式时只取当前章，之后悬浮窗滚到末尾时
+ * 再分批读取后续章节并追加，避免一次性把整本大书通过 JS 桥传给原生导致卡死或崩溃，
+ * 在线阅读书籍也不会在打开时预下载全本。
  */
 export const startDesktopChapterStream = (bridge: NovelOverlayNative) => {
   stopStreamTimer();
@@ -170,20 +169,26 @@ export const startDesktopChapterStream = (bridge: NovelOverlayNative) => {
   }
   const append = bridge.appendChapters.bind(bridge);
   const needsMore = bridge.needsMoreChapters.bind(bridge);
+  const isRunning = () => {
+    try {
+      return !!bridge.isRunning();
+    } catch {
+      return false;
+    }
+  };
   const tick = async () => {
-    if (!bridge.isRunning()) {
+    if (!isRunning()) {
       stopStreamTimer();
       return;
     }
-    if (state.busy) return;
+    if (state.busy || state.doneSent) return;
     if (state.nextIndex >= state.total) {
-      if (!state.doneSent) {
-        state.doneSent = true;
-        try {
-          append(JSON.stringify({ chapters: [], done: true }));
-        } catch {
-          // ignore
-        }
+      state.doneSent = true;
+      stopStreamTimer();
+      try {
+        append(JSON.stringify({ chapters: [], done: true }));
+      } catch {
+        // ignore
       }
       return;
     }
@@ -206,26 +211,39 @@ export const startDesktopChapterStream = (bridge: NovelOverlayNative) => {
         if (text) batch.push(text);
       }
       state.nextIndex = end;
-      if (bridge.isRunning()) {
-        append(JSON.stringify({ chapters: batch, done: state.nextIndex >= state.total }));
+      const done = state.nextIndex >= state.total;
+      if (done) {
+        state.doneSent = true;
+        stopStreamTimer();
+      }
+      if (isRunning()) {
+        append(JSON.stringify({ chapters: batch, done }));
       }
     } finally {
       state.busy = false;
     }
   };
+  // 原生悬浮窗滚到末尾时会直接调用这个全局函数立即请求下一批，
+  // 即使 App 退到后台、WebView 定时器被系统限频也能及时续章。
+  (window as unknown as { __niuwaOverlayNeedMore?: () => void }).__niuwaOverlayNeedMore = () => {
+    void tick();
+  };
   streamTimer = window.setInterval(() => void tick(), 700);
   void tick();
 };
 
+const MAX_BRIDGE_TEXT_CHARS = 120000;
+
 /**
- * 从 Readest 的书籍文档提取正文，供桌面悬浮窗连续滚动阅读。
- * 本地书籍：一次性提取全部分节；在线阅读书籍：先给出当前章，后续章节按滚动需求流式追加。
+ * 从 Readest 的书籍文档提取当前章正文；后续章节由原生悬浮窗滚动到底时按需拉取。
+ * 只传递当前章，避免整本大书一次性跨 JS 桥传输。
  */
-export const extractDesktopReaderText = async (
-  view: unknown,
-  options?: { online?: boolean },
-): Promise<DesktopReaderExtract> => {
+export const extractDesktopReaderText = async (view: unknown): Promise<DesktopReaderExtract> => {
   pendingStream = null;
+  if (typeof window !== 'undefined') {
+    (window as unknown as { __niuwaOverlayNeedMore?: () => void }).__niuwaOverlayNeedMore =
+      undefined;
+  }
   try {
     const v = view as
       | {
@@ -241,48 +259,39 @@ export const extractDesktopReaderText = async (
     const book = v?.book ?? v?.renderer?.book;
     const sections = (Array.isArray(book?.sections) ? book.sections : []) as DesktopSection[];
     const contents = v?.renderer?.getContents?.() || [];
-    const primary = v?.renderer?.primaryIndex ?? 0;
+    const rawPrimary = v?.renderer?.primaryIndex ?? 0;
+    const primary = sections.length
+      ? Math.min(Math.max(0, rawPrimary), sections.length - 1)
+      : Math.max(0, rawPrimary);
     const primaryEntry = contents.find((item) => item.index === primary) || contents[0];
 
-    if (options?.online && sections.length > 0) {
-      let primaryText = extractDocumentText(primaryEntry?.doc);
-      if (!primaryText) {
-        primaryText = await readSectionText(sections[primary] || sections[0]);
-      }
-      if (primaryText) {
-        pendingStream = {
-          sections,
-          nextIndex: Math.max(0, primary) + 1,
-          total: sections.length,
-          busy: false,
-          doneSent: false,
-        };
-        return { text: primaryText, chapters: [primaryText], streaming: true };
+    let initial = extractDocumentText(primaryEntry?.doc);
+    if (!initial && sections[primary]) {
+      initial = await readSectionText(sections[primary]);
+    }
+    if (!initial) {
+      for (const entry of contents) {
+        initial = extractDocumentText(entry?.doc);
+        if (initial) break;
       }
     }
-
-    const chapters: string[] = [];
-    let totalChars = 0;
-    if (sections.length > 1) {
-      for (let i = 0; i < sections.length; i++) {
-        const section = sections[i];
-        if (!section) continue;
-        if (section.linear === 'no' && sections.length > 1) continue;
-        const text = await readSectionText(section);
-        if (!text) continue;
-        chapters.push(text);
-        totalChars += text.length;
-        if (totalChars >= MAX_DESKTOP_TEXT_CHARS) break;
-      }
+    if (!initial) return { text: '', chapters: [] };
+    if (initial.length > MAX_BRIDGE_TEXT_CHARS) {
+      initial = `${initial.slice(0, MAX_BRIDGE_TEXT_CHARS)}\n\n（当前章节内容过长，已截断）`;
     }
 
-    if (chapters.length) {
-      return { text: chapters.join('\n\n'), chapters };
+    const nextIndex = primary + 1;
+    const hasMore = sections.length > nextIndex;
+    if (hasMore) {
+      pendingStream = {
+        sections,
+        nextIndex,
+        total: sections.length,
+        busy: false,
+        doneSent: false,
+      };
     }
-
-    // 回退：当前已经渲染在视图中的章节
-    const fallback = extractDocumentText(primaryEntry?.doc);
-    return fallback ? { text: fallback, chapters: [fallback] } : { text: '', chapters: [] };
+    return { text: initial, chapters: [initial], streaming: hasMore };
   } catch {
     return { text: '', chapters: [] };
   }
