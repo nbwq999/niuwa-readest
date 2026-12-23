@@ -149,6 +149,8 @@ export interface NovelDownloadControl {
   isCancelled?: () => boolean;
   isPaused?: () => boolean;
   waitIfPaused?: () => Promise<void>;
+  /** 按下载字节数执行全局限速，多本书共用 */
+  throttle?: (bytes: number) => Promise<void>;
 }
 
 const NOVEL_DOWNLOAD_CANCELLED = 'NIUWA_NOVEL_DOWNLOAD_CANCELLED';
@@ -207,16 +209,31 @@ export const buildOnlineNovelTxtFile = async (
       const i = cursor++;
       if (i >= chapters.length) return;
       const ch = chapters[i]!;
+      let chapterText = '';
       try {
         const c = await novelChapter(record!.key, record!.bookId, ch);
         if (c && c.content && c.content.trim()) {
-          texts[i] = `${chapterHeading(i, c.title || ch.title || '')}\n\n${c.content.trim()}\n`;
+          const content = c.content.trim();
+          chapterText = `${chapterHeading(i, c.title || ch.title || '')}\n\n${content}\n`;
         } else {
-          texts[i] = `${chapterHeading(i, ch.title || '')}\n\n（本章抓取失败，请稍后在源站阅读）\n`;
+          chapterText = `${chapterHeading(i, ch.title || '')}\n\n（本章抓取失败，请稍后在源站阅读）\n`;
         }
       } catch {
-        texts[i] = `${chapterHeading(i, ch.title || '')}\n\n（本章抓取失败，请稍后在源站阅读）\n`;
+        if (control?.isCancelled?.()) return;
+        chapterText = `${chapterHeading(i, ch.title || '')}\n\n（本章抓取失败，请稍后在源站阅读）\n`;
       }
+      if (control?.isCancelled?.()) return;
+      if (control?.throttle) {
+        let bytes = chapterText.length * 2;
+        try {
+          bytes = new TextEncoder().encode(chapterText).length;
+        } catch {
+          // 极端环境下退回近似字节数
+        }
+        await control.throttle(Math.max(1, bytes));
+      }
+      if (control?.isCancelled?.()) return;
+      texts[i] = chapterText;
       finished++;
       onProgress?.(finished, chapters.length);
     }

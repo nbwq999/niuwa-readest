@@ -22,9 +22,94 @@ export interface NovelDownloadRecord {
   done: number;
   total: number;
   error?: string;
+  savedPath?: string;
   createdAt: number;
   updatedAt: number;
 }
+
+export interface NovelDownloadSettings {
+  /** 同时下载的小说本数 */
+  concurrency: number;
+  /** 自定义导出目录；为空表示只导入应用书库 */
+  savePath: string;
+  /** 是否启用下载限速 */
+  speedLimitEnabled: boolean;
+  /** 全局限速值，单位 KB/s */
+  speedLimitKBps: number;
+}
+
+const SETTINGS_KEY = 'niuwa_novel_download_settings_v1';
+
+const DEFAULT_DOWNLOAD_SETTINGS: NovelDownloadSettings = {
+  concurrency: 1,
+  savePath: '',
+  speedLimitEnabled: false,
+  speedLimitKBps: 512,
+};
+
+const normalizeDownloadSettings = (
+  raw: Partial<NovelDownloadSettings> | null | undefined,
+): NovelDownloadSettings => {
+  const concurrency = Number(raw?.concurrency);
+  const speedLimitKBps = Number(raw?.speedLimitKBps);
+  return {
+    concurrency: Number.isFinite(concurrency)
+      ? Math.min(5, Math.max(1, Math.round(concurrency)))
+      : DEFAULT_DOWNLOAD_SETTINGS.concurrency,
+    savePath: typeof raw?.savePath === 'string' ? raw.savePath.trim() : '',
+    speedLimitEnabled: Boolean(raw?.speedLimitEnabled),
+    speedLimitKBps: Number.isFinite(speedLimitKBps)
+      ? Math.min(100000, Math.max(1, Math.round(speedLimitKBps)))
+      : DEFAULT_DOWNLOAD_SETTINGS.speedLimitKBps,
+  };
+};
+
+const loadDownloadSettings = (): NovelDownloadSettings => {
+  if (typeof window === 'undefined') return DEFAULT_DOWNLOAD_SETTINGS;
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return DEFAULT_DOWNLOAD_SETTINGS;
+    return normalizeDownloadSettings(JSON.parse(raw) as Partial<NovelDownloadSettings>);
+  } catch {
+    return DEFAULT_DOWNLOAD_SETTINGS;
+  }
+};
+
+let downloadSettings: NovelDownloadSettings = loadDownloadSettings();
+const settingsListeners = new Set<() => void>();
+
+const emitSettings = (): void => {
+  settingsListeners.forEach((listener) => listener());
+};
+
+const subscribeSettings = (listener: () => void): (() => void) => {
+  settingsListeners.add(listener);
+  return () => settingsListeners.delete(listener);
+};
+
+const getSettingsSnapshot = (): NovelDownloadSettings => downloadSettings;
+const getServerSettingsSnapshot = (): NovelDownloadSettings => DEFAULT_DOWNLOAD_SETTINGS;
+
+export const getNovelDownloadSettings = (): NovelDownloadSettings => downloadSettings;
+
+export const useNovelDownloadSettings = (): NovelDownloadSettings =>
+  useSyncExternalStore(subscribeSettings, getSettingsSnapshot, getServerSettingsSnapshot);
+
+export const updateNovelDownloadSettings = (
+  patch: Partial<NovelDownloadSettings>,
+): NovelDownloadSettings => {
+  downloadSettings = normalizeDownloadSettings({ ...downloadSettings, ...patch });
+  emitSettings();
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(downloadSettings));
+    } catch {
+      // 存储空间不足时仅当前会话生效
+    }
+  }
+  pumpQueue();
+  return downloadSettings;
+};
 
 interface RuntimeTask {
   id: string;
@@ -129,7 +214,7 @@ export const useNovelDownloads = (): NovelDownloadRecord[] =>
 
 const runtimes = new Map<string, RuntimeTask>();
 const queue: string[] = [];
-let runningId: string | null = null;
+const runningIds = new Set<string>();
 
 const waitForResume = (task: RuntimeTask): Promise<void> =>
   new Promise((resolve) => {
@@ -148,6 +233,78 @@ const releaseWaiters = (task: RuntimeTask): void => {
 
 const isNovelCancelledError = (err: unknown): boolean =>
   err instanceof Error && err.message === 'NIUWA_NOVEL_DOWNLOAD_CANCELLED';
+
+let globalThrottleNextAt = 0;
+
+/**
+ * 全局章节下载限速：按章节正文 UTF-8 字节数预约发送时隙，
+ * 多本书同时下载时也共用同一个限速额度，不会成倍超速。
+ */
+const throttleTaskBytes = async (task: RuntimeTask, bytes: number): Promise<void> => {
+  if (bytes <= 0) return;
+  while (true) {
+    if (task.cancelled) return;
+    if (task.paused) {
+      await waitForResume(task);
+      continue;
+    }
+    const current = downloadSettings;
+    if (!current.speedLimitEnabled || current.speedLimitKBps <= 0) return;
+    const bytesPerSecond = current.speedLimitKBps * 1024;
+    const now = Date.now();
+    const slotStart = Math.max(now, globalThrottleNextAt);
+    const slotEnd = slotStart + (bytes / bytesPerSecond) * 1000;
+    globalThrottleNextAt = slotEnd;
+    while (Date.now() < slotEnd) {
+      if (task.cancelled) return;
+      const live = downloadSettings;
+      if (!live.speedLimitEnabled || live.speedLimitKBps <= 0) return;
+      if (task.paused) {
+        await waitForResume(task);
+        if (task.cancelled) return;
+        continue;
+      }
+      const remaining = slotEnd - Date.now();
+      if (remaining > 0) {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(150, remaining)));
+      }
+    }
+    return;
+  }
+};
+
+const sanitizeFilename = (name: string): string => {
+  const cleaned = (name || '')
+    .replace(/[\\/:*?"<>|\r\n\t]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+  return cleaned || '未命名小说';
+};
+
+const exportNovelFileToSavePath = async (
+  task: RuntimeTask,
+  file: File,
+): Promise<string | undefined> => {
+  const savePath = downloadSettings.savePath.trim();
+  if (!savePath) return undefined;
+  const { default: env } = await import('@/services/environment');
+  const appService = await env.getAppService();
+  if (!appService) throw new Error('保存文件服务不可用');
+  const author = (task.book.author || '').trim();
+  const filename = `${sanitizeFilename(task.book.title || '未命名小说')}${author ? `-${sanitizeFilename(author)}` : ''}.txt`;
+  const dir = savePath.replace(/[\\/]+$/g, '');
+  const fullPath = `${dir}/${filename}`;
+  try {
+    await appService.createDir(dir, 'None', true).catch(() => {});
+    const content = await file.text();
+    await appService.writeFile(fullPath, 'None', content);
+    return fullPath;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : '未知错误';
+    throw new Error(`保存到所选目录失败：${reason}`);
+  }
+};
 
 const runTask = async (task: RuntimeTask): Promise<void> => {
   const id = task.id;
@@ -175,6 +332,7 @@ const runTask = async (task: RuntimeTask): Promise<void> => {
         isCancelled: () => task.cancelled,
         isPaused: () => task.paused,
         waitIfPaused: () => waitForResume(task),
+        throttle: (bytes) => throttleTaskBytes(task, bytes),
       },
     );
     if (task.cancelled) throw new Error('NIUWA_NOVEL_DOWNLOAD_CANCELLED');
@@ -188,11 +346,13 @@ const runTask = async (task: RuntimeTask): Promise<void> => {
       },
       true,
     );
+    const savedPath = await exportNovelFileToSavePath(task, file);
+    if (task.cancelled) throw new Error('NIUWA_NOVEL_DOWNLOAD_CANCELLED');
     const ok = await task.importFile(file);
     if (!ok) throw new Error('导入书库失败');
     if (task.cancelled) throw new Error('NIUWA_NOVEL_DOWNLOAD_CANCELLED');
     const finalRecord = records.find((record) => record.id === id);
-    updateRecord(id, { status: 'completed', error: undefined }, true);
+    updateRecord(id, { status: 'completed', error: undefined, savedPath }, true);
     eventDispatcher.dispatch('toast', {
       type: 'success',
       message: `《${finalRecord?.title || task.book.title || '小说'}》已下载到书库`,
@@ -214,15 +374,15 @@ const runTask = async (task: RuntimeTask): Promise<void> => {
 };
 
 const pumpQueue = (): void => {
-  if (runningId) return;
-  while (queue.length > 0) {
+  const maxConcurrent = Math.max(1, downloadSettings.concurrency || 1);
+  while (runningIds.size < maxConcurrent && queue.length > 0) {
     const nextId = queue.shift()!;
     const task = runtimes.get(nextId);
     if (!task || task.cancelled) {
       runtimes.delete(nextId);
       continue;
     }
-    runningId = nextId;
+    runningIds.add(nextId);
     task.started = true;
     void runTask(task)
       .catch((err) => {
@@ -231,10 +391,9 @@ const pumpQueue = (): void => {
       })
       .finally(() => {
         runtimes.delete(nextId);
-        runningId = null;
+        runningIds.delete(nextId);
         pumpQueue();
       });
-    return;
   }
 };
 
@@ -288,7 +447,7 @@ export const resumeNovelDownload = (id: string): void => {
   const task = runtimes.get(id);
   if (!task || task.cancelled) return;
   task.paused = false;
-  const isCurrentlyRunning = runningId === id;
+  const isCurrentlyRunning = runningIds.has(id);
   updateRecord(id, { status: isCurrentlyRunning ? 'downloading' : 'queued' }, true);
   releaseWaiters(task);
 };
@@ -300,7 +459,7 @@ export const cancelNovelDownload = (id: string): void => {
   task.paused = false;
   releaseWaiters(task);
   updateRecord(id, { status: 'cancelled', error: undefined }, true);
-  if (runningId !== id) {
+  if (!runningIds.has(id)) {
     const idx = queue.indexOf(id);
     if (idx >= 0) queue.splice(idx, 1);
     runtimes.delete(id);

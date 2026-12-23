@@ -1,15 +1,30 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import clsx from 'clsx';
-import { MdClose, MdDeleteOutline, MdDownload, MdPause, MdPlayArrow } from 'react-icons/md';
+import {
+  MdAdd,
+  MdArrowBack,
+  MdClose,
+  MdDeleteOutline,
+  MdDownload,
+  MdFolderOpen,
+  MdPause,
+  MdPlayArrow,
+  MdRemove,
+  MdSettings,
+} from 'react-icons/md';
 import ModalPortal from '@/components/ModalPortal';
+import { useEnv } from '@/context/EnvContext';
+import { requestStoragePermission } from '@/utils/permission';
 import {
   cancelNovelDownload,
   clearFinishedNovelDownloads,
   deleteNovelDownloadRecord,
   pauseNovelDownload,
   resumeNovelDownload,
+  updateNovelDownloadSettings,
+  useNovelDownloadSettings,
   useNovelDownloads,
   type NovelDownloadRecord,
   type NovelDownloadStatus,
@@ -21,6 +36,7 @@ interface NovelDownloadPanelProps {
 }
 
 const ACTIVE_STATUSES: NovelDownloadStatus[] = ['queued', 'downloading', 'paused', 'importing'];
+const SPEED_PRESETS = [100, 300, 500, 1024];
 
 const statusText = (status: NovelDownloadStatus): string => {
   switch (status) {
@@ -71,14 +87,7 @@ const formatTime = (timestamp: number): string => {
   }
 };
 
-const progressPercent = (record: NovelDownloadRecord): number => {
-  if (record.status === 'importing' || record.status === 'completed') return 100;
-  if (!record.total || record.total <= 0) return 0;
-  return Math.min(100, Math.round((record.done / record.total) * 100));
-};
-
 const ActiveDownloadCard: React.FC<{ record: NovelDownloadRecord }> = ({ record }) => {
-  const percent = progressPercent(record);
   const busy = record.status === 'downloading' || record.status === 'importing';
   return (
     <div className='border-base-200 bg-base-100 rounded-xl border p-3'>
@@ -151,10 +160,58 @@ const ActiveDownloadCard: React.FC<{ record: NovelDownloadRecord }> = ({ record 
 
 const NovelDownloadPanel: React.FC<NovelDownloadPanelProps> = ({ open, onClose }) => {
   const records = useNovelDownloads();
+  const settings = useNovelDownloadSettings();
+  const { appService } = useEnv();
+  const [showSettings, setShowSettings] = useState(false);
+  const [selectingDir, setSelectingDir] = useState(false);
+  const [pathError, setPathError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setShowSettings(false);
+      setPathError(null);
+      setSelectingDir(false);
+    }
+  }, [open]);
+
   if (!open) return null;
 
   const activeRecords = records.filter((record) => ACTIVE_STATUSES.includes(record.status));
   const historyRecords = records.filter((record) => !ACTIVE_STATUSES.includes(record.status));
+
+  const changeConcurrency = (delta: number) => {
+    updateNovelDownloadSettings({ concurrency: settings.concurrency + delta });
+  };
+
+  const handlePickDirectory = async () => {
+    if (!appService) {
+      setPathError('当前环境不支持选择目录');
+      return;
+    }
+    setPathError(null);
+    setSelectingDir(true);
+    try {
+      if (appService.isAndroidApp && !(await requestStoragePermission())) {
+        setPathError('需要允许访问存储才能选择保存目录');
+        return;
+      }
+      const picked = await appService.selectDirectory('write');
+      if (picked) {
+        updateNovelDownloadSettings({ savePath: picked });
+      }
+    } catch (err) {
+      setPathError(`选择目录失败：${err instanceof Error ? err.message : '未知错误'}`);
+    } finally {
+      setSelectingDir(false);
+    }
+  };
+
+  const handleSpeedInput = (value: string) => {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      updateNovelDownloadSettings({ speedLimitKBps: parsed });
+    }
+  };
 
   return (
     <ModalPortal>
@@ -163,31 +220,205 @@ const NovelDownloadPanel: React.FC<NovelDownloadPanelProps> = ({ open, onClose }
         onClick={onClose}
       >
         <div
-          className='bg-base-100 text-base-content flex max-h-[78vh] w-full flex-col overflow-hidden rounded-t-2xl shadow-2xl sm:max-w-[480px] sm:rounded-2xl'
+          className='bg-base-100 text-base-content flex max-h-[82vh] w-full flex-col overflow-hidden rounded-t-2xl shadow-2xl sm:max-w-[480px] sm:rounded-2xl'
           onClick={(event) => event.stopPropagation()}
         >
           <div className='border-base-200 flex shrink-0 items-center justify-between border-b px-4 py-3'>
             <div className='flex items-center gap-2'>
-              <MdDownload className='text-primary h-5 w-5' />
-              <span className='text-base font-bold'>小说下载</span>
-              {activeRecords.length > 0 && (
+              {showSettings ? (
+                <button
+                  type='button'
+                  aria-label='返回下载列表'
+                  onClick={() => setShowSettings(false)}
+                  className='text-base-content/65 hover:text-base-content flex h-7 w-7 items-center justify-center rounded-full'
+                >
+                  <MdArrowBack className='h-5 w-5' />
+                </button>
+              ) : (
+                <MdDownload className='text-primary h-5 w-5' />
+              )}
+              <span className='text-base font-bold'>{showSettings ? '下载设置' : '小说下载'}</span>
+              {!showSettings && activeRecords.length > 0 && (
                 <span className='bg-primary/10 text-primary rounded-full px-2 py-0.5 text-[10px] font-semibold'>
                   {activeRecords.length} 个进行中
                 </span>
               )}
             </div>
-            <button
-              type='button'
-              aria-label='关闭下载面板'
-              onClick={onClose}
-              className='text-base-content/60 hover:text-base-content flex h-8 w-8 items-center justify-center rounded-full'
-            >
-              <MdClose className='h-5 w-5' />
-            </button>
+            <div className='flex items-center gap-1'>
+              {!showSettings && (
+                <button
+                  type='button'
+                  aria-label='下载设置'
+                  title='下载设置'
+                  onClick={() => setShowSettings(true)}
+                  className='text-base-content/60 hover:text-base-content flex h-8 w-8 items-center justify-center rounded-full'
+                >
+                  <MdSettings className='h-5 w-5' />
+                </button>
+              )}
+              <button
+                type='button'
+                aria-label='关闭下载面板'
+                onClick={onClose}
+                className='text-base-content/60 hover:text-base-content flex h-8 w-8 items-center justify-center rounded-full'
+              >
+                <MdClose className='h-5 w-5' />
+              </button>
+            </div>
           </div>
 
           <div className='min-h-0 flex-1 overflow-y-auto px-4 pb-6 pt-3'>
-            {records.length === 0 && (
+            {showSettings && (
+              <div className='flex flex-col gap-3'>
+                <section className='border-base-200 bg-base-100 rounded-xl border p-3'>
+                  <div className='flex items-center justify-between gap-3'>
+                    <div className='min-w-0'>
+                      <div className='text-sm font-bold'>同时下载数量</div>
+                      <div className='text-base-content/55 mt-0.5 text-[11px]'>
+                        同时下载的小说本数，超出数量的任务自动排队（1–5 本）
+                      </div>
+                    </div>
+                    <div className='flex shrink-0 items-center gap-1.5'>
+                      <button
+                        type='button'
+                        aria-label='减少同时下载数量'
+                        disabled={settings.concurrency <= 1}
+                        onClick={() => changeConcurrency(-1)}
+                        className='border-base-300 text-base-content/75 flex h-8 w-8 items-center justify-center rounded-lg border disabled:opacity-35'
+                      >
+                        <MdRemove className='h-4 w-4' />
+                      </button>
+                      <span className='text-base w-11 text-center text-sm font-bold tabular-nums'>
+                        {settings.concurrency} 本
+                      </span>
+                      <button
+                        type='button'
+                        aria-label='增加同时下载数量'
+                        disabled={settings.concurrency >= 5}
+                        onClick={() => changeConcurrency(1)}
+                        className='border-base-300 text-base-content/75 flex h-8 w-8 items-center justify-center rounded-lg border disabled:opacity-35'
+                      >
+                        <MdAdd className='h-4 w-4' />
+                      </button>
+                    </div>
+                  </div>
+                </section>
+
+                <section className='border-base-200 bg-base-100 rounded-xl border p-3'>
+                  <div className='text-sm font-bold'>下载小说保存路径</div>
+                  <div className='text-base-content/55 mt-0.5 text-[11px] leading-relaxed'>
+                    下载完成后会在所选目录额外保存一份 TXT 文件，同时保留书架书籍，方便导出和备份。
+                  </div>
+                  <div
+                    className='bg-base-200/70 text-base-content/80 mt-2 break-all rounded-lg px-2.5 py-2 text-[11px] leading-relaxed'
+                    title={settings.savePath || undefined}
+                  >
+                    {settings.savePath || '默认：仅保存到应用书库目录'}
+                  </div>
+                  <div className='mt-2 flex flex-wrap gap-2'>
+                    <button
+                      type='button'
+                      className='btn btn-outline btn-xs gap-1'
+                      disabled={selectingDir}
+                      onClick={() => void handlePickDirectory()}
+                    >
+                      <MdFolderOpen className='h-3.5 w-3.5' />
+                      {selectingDir ? '正在选择…' : settings.savePath ? '更改目录' : '选择目录'}
+                    </button>
+                    {settings.savePath && (
+                      <button
+                        type='button'
+                        className='btn btn-ghost btn-xs'
+                        onClick={() => {
+                          setPathError(null);
+                          updateNovelDownloadSettings({ savePath: '' });
+                        }}
+                      >
+                        恢复默认
+                      </button>
+                    )}
+                  </div>
+                  {pathError && <div className='text-error mt-1.5 text-[11px]'>{pathError}</div>}
+                </section>
+
+                <section className='border-base-200 bg-base-100 rounded-xl border p-3'>
+                  <div className='flex items-center justify-between gap-3'>
+                    <div className='min-w-0'>
+                      <div className='text-sm font-bold'>启用下载限速</div>
+                      <div className='text-base-content/55 mt-0.5 text-[11px]'>
+                        限制所有下载任务的总速度，避免占满网络
+                      </div>
+                    </div>
+                    <input
+                      type='checkbox'
+                      aria-label='启用下载限速'
+                      className='toggle toggle-primary toggle-sm shrink-0'
+                      checked={settings.speedLimitEnabled}
+                      onChange={(event) =>
+                        updateNovelDownloadSettings({ speedLimitEnabled: event.target.checked })
+                      }
+                    />
+                  </div>
+                  <div className='mt-3'>
+                    <div
+                      className={clsx(
+                        'flex items-center gap-2',
+                        !settings.speedLimitEnabled && 'pointer-events-none opacity-50',
+                      )}
+                    >
+                      <span className='text-base-content/70 text-xs'>限速值</span>
+                      <input
+                        type='number'
+                        min={1}
+                        max={100000}
+                        inputMode='numeric'
+                        aria-label='限速值 KB/s'
+                        value={settings.speedLimitKBps}
+                        onChange={(event) => handleSpeedInput(event.target.value)}
+                        className='input input-bordered input-sm w-24 text-center text-sm'
+                      />
+                      <span className='text-base-content/60 text-xs'>KB/s</span>
+                    </div>
+                    <div className='mt-2 flex flex-wrap gap-1.5'>
+                      {SPEED_PRESETS.map((preset) => (
+                        <button
+                          key={preset}
+                          type='button'
+                          className={clsx(
+                            'btn btn-xs',
+                            settings.speedLimitKBps === preset ? 'btn-primary' : 'btn-outline',
+                          )}
+                          onClick={() =>
+                            updateNovelDownloadSettings({
+                              speedLimitEnabled: true,
+                              speedLimitKBps: preset,
+                            })
+                          }
+                        >
+                          {preset >= 1024 ? '1 MB/s' : `${preset} KB/s`}
+                        </button>
+                      ))}
+                    </div>
+                    <div className='text-base-content/45 mt-2 text-[10px] leading-relaxed'>
+                      按章节正文大小控制全局总速度，多本书同时下载共用该限速额度。
+                    </div>
+                  </div>
+                </section>
+
+                <div className='text-base-content/45 text-center text-[10px]'>
+                  设置修改后立即生效
+                </div>
+                <button
+                  type='button'
+                  className='btn btn-primary btn-sm w-full'
+                  onClick={() => setShowSettings(false)}
+                >
+                  完成
+                </button>
+              </div>
+            )}
+
+            {!showSettings && records.length === 0 && (
               <div className='text-base-content/50 flex flex-col items-center gap-2 py-10 text-center text-xs'>
                 <MdDownload className='h-8 w-8 opacity-40' />
                 暂无小说下载记录
@@ -195,7 +426,7 @@ const NovelDownloadPanel: React.FC<NovelDownloadPanelProps> = ({ open, onClose }
               </div>
             )}
 
-            {activeRecords.length > 0 && (
+            {!showSettings && activeRecords.length > 0 && (
               <section>
                 <div className='text-base-content/50 pb-2 text-[11px] font-semibold tracking-wide'>
                   正在下载 · {activeRecords.length}
@@ -208,7 +439,7 @@ const NovelDownloadPanel: React.FC<NovelDownloadPanelProps> = ({ open, onClose }
               </section>
             )}
 
-            {historyRecords.length > 0 && (
+            {!showSettings && historyRecords.length > 0 && (
               <section className={clsx(activeRecords.length > 0 && 'mt-5')}>
                 <div className='flex items-center justify-between pb-2'>
                   <span className='text-base-content/50 text-[11px] font-semibold tracking-wide'>
@@ -256,6 +487,14 @@ const NovelDownloadPanel: React.FC<NovelDownloadPanelProps> = ({ open, onClose }
                             .filter(Boolean)
                             .join(' · ')}
                         </div>
+                        {record.savedPath && (
+                          <div
+                            className='text-base-content/45 mt-0.5 truncate text-[10px]'
+                            title={record.savedPath}
+                          >
+                            保存至：{record.savedPath}
+                          </div>
+                        )}
                         {record.status === 'failed' && record.error && (
                           <div className='text-error mt-0.5 truncate text-[10px]'>
                             {record.error}
