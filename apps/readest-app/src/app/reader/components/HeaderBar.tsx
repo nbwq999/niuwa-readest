@@ -117,6 +117,7 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
     title: string;
     content: string;
     chapters?: string[];
+    streaming?: boolean;
     font?: import('@/services/niuwa/desktopOverlay').DesktopOverlayFont;
   } | null>(null);
   const [headerWidth, setHeaderWidth] = useState(0);
@@ -144,6 +145,7 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
             title?: string;
             content?: string;
             chapters?: string[];
+            streaming?: boolean;
             font?: import('@/services/niuwa/desktopOverlay').DesktopOverlayFont;
           }
         | undefined;
@@ -152,6 +154,7 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
         title: detail.title || '牛蛙小说',
         content: detail.content,
         chapters: detail.chapters,
+        streaming: detail.streaming,
         font: detail.font,
       });
     };
@@ -485,6 +488,7 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
           title={desktopDialog.title}
           content={desktopDialog.content}
           chapters={desktopDialog.chapters}
+          streaming={desktopDialog.streaming}
           font={desktopDialog.font}
           onClose={() => setDesktopDialog(null)}
         />

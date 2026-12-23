@@ -5,13 +5,17 @@ import { MdCheckCircle, MdErrorOutline, MdPhoneAndroid } from 'react-icons/md';
 import ModalPortal from '@/components/ModalPortal';
 import { eventDispatcher } from '@/utils/event';
 import type { DesktopOverlayFont } from '@/services/niuwa/desktopOverlay';
-import { getDesktopOverlayBridge } from '@/services/niuwa/desktopOverlay';
+import {
+  getDesktopOverlayBridge,
+  startDesktopChapterStream,
+} from '@/services/niuwa/desktopOverlay';
 
 interface DesktopModeDialogProps {
   open: boolean;
   title: string;
   content: string;
   chapters?: string[];
+  streaming?: boolean;
   font?: DesktopOverlayFont;
   onClose: () => void;
   onStarted?: () => void;
@@ -22,6 +26,7 @@ const DesktopModeDialog: React.FC<DesktopModeDialogProps> = ({
   title,
   content,
   chapters,
+  streaming,
   font,
   onClose,
   onStarted,
@@ -79,8 +84,11 @@ const DesktopModeDialog: React.FC<DesktopModeDialogProps> = ({
     setStarting(true);
     setError(null);
     try {
-      const result = bridge.start(JSON.stringify({ title, content, chapters: chapterList, font }));
+      const result = bridge.start(
+        JSON.stringify({ title, content, chapters: chapterList, streaming: !!streaming, font }),
+      );
       if (result === 'ok') {
+        startDesktopChapterStream(bridge);
         eventDispatcher.dispatch('toast', {
           type: 'success',
           message: '桌面模式已开启，拖动悬浮窗到合适位置后点击「固定位置」',

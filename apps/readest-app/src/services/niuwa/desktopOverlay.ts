@@ -7,6 +7,8 @@ export interface NovelOverlayNative {
   stop(): void;
   isRunning(): boolean;
   isFixed(): boolean;
+  appendChapters?(payload: string): boolean;
+  needsMoreChapters?(): boolean;
 }
 
 export interface DesktopOverlayFont {
@@ -23,6 +25,7 @@ export interface DesktopOverlayFont {
 export interface DesktopReaderExtract {
   text: string;
   chapters: string[];
+  streaming?: boolean;
 }
 
 export const getDesktopOverlayBridge = (): NovelOverlayNative | null => {
@@ -108,11 +111,121 @@ const extractDocumentText = (doc: Document | null | undefined): string => {
 
 const MAX_DESKTOP_TEXT_CHARS = 4_000_000;
 
+type DesktopSection = {
+  linear?: string;
+  createDocument?: () => Promise<Document>;
+  loadContent?: () => Promise<string>;
+};
+
+const readSectionText = async (section: DesktopSection | undefined): Promise<string> => {
+  if (!section) return '';
+  try {
+    if (typeof section.createDocument === 'function') {
+      const doc = await section.createDocument();
+      return extractDocumentText(doc);
+    }
+    if (typeof section.loadContent === 'function') {
+      const html = await section.loadContent();
+      if (typeof DOMParser !== 'undefined') {
+        return extractDocumentText(new DOMParser().parseFromString(html, 'text/html'));
+      }
+    }
+  } catch {
+    return '';
+  }
+  return '';
+};
+
+interface PendingChapterStream {
+  sections: DesktopSection[];
+  nextIndex: number;
+  total: number;
+  busy: boolean;
+  doneSent: boolean;
+}
+
+let pendingStream: PendingChapterStream | null = null;
+let streamTimer: number | null = null;
+
+const stopStreamTimer = () => {
+  if (streamTimer !== null) {
+    window.clearInterval(streamTimer);
+    streamTimer = null;
+  }
+};
+
 /**
- * 从 Readest 的书籍文档依次提取全部分节正文，供桌面悬浮窗连续滚动阅读。
- * 优先使用 foliate 的 section.createDocument()，读取失败时回退到当前渲染页。
+ * 在线阅读书籍按需拉取章节：开始桌面模式时只取当前章节，之后悬浮窗滚到末尾时
+ * 再分批请求后续章节并追加，避免一打开桌面模式就下载全本。
  */
-export const extractDesktopReaderText = async (view: unknown): Promise<DesktopReaderExtract> => {
+export const startDesktopChapterStream = (bridge: NovelOverlayNative) => {
+  stopStreamTimer();
+  const state = pendingStream;
+  if (!state) return;
+  if (
+    typeof bridge.appendChapters !== 'function' ||
+    typeof bridge.needsMoreChapters !== 'function'
+  ) {
+    return;
+  }
+  const append = bridge.appendChapters.bind(bridge);
+  const needsMore = bridge.needsMoreChapters.bind(bridge);
+  const tick = async () => {
+    if (!bridge.isRunning()) {
+      stopStreamTimer();
+      return;
+    }
+    if (state.busy) return;
+    if (state.nextIndex >= state.total) {
+      if (!state.doneSent) {
+        state.doneSent = true;
+        try {
+          append(JSON.stringify({ chapters: [], done: true }));
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+    let need = false;
+    try {
+      need = !!needsMore();
+    } catch {
+      need = false;
+    }
+    if (!need) return;
+    state.busy = true;
+    try {
+      const end = Math.min(state.nextIndex + 3, state.total);
+      const batch: string[] = [];
+      for (let i = state.nextIndex; i < end; i++) {
+        const section = state.sections[i];
+        // 跳过非正文分节，但仍推进索引，避免卡住
+        if (section?.linear === 'no' && state.total > 1) continue;
+        const text = await readSectionText(section);
+        if (text) batch.push(text);
+      }
+      state.nextIndex = end;
+      if (bridge.isRunning()) {
+        append(JSON.stringify({ chapters: batch, done: state.nextIndex >= state.total }));
+      }
+    } finally {
+      state.busy = false;
+    }
+  };
+  streamTimer = window.setInterval(() => void tick(), 700);
+  void tick();
+};
+
+/**
+ * 从 Readest 的书籍文档提取正文，供桌面悬浮窗连续滚动阅读。
+ * 本地书籍：一次性提取全部分节；在线阅读书籍：先给出当前章，后续章节按滚动需求流式追加。
+ */
+export const extractDesktopReaderText = async (
+  view: unknown,
+  options?: { online?: boolean },
+): Promise<DesktopReaderExtract> => {
+  pendingStream = null;
   try {
     const v = view as
       | {
@@ -126,39 +239,36 @@ export const extractDesktopReaderText = async (view: unknown): Promise<DesktopRe
       | null
       | undefined;
     const book = v?.book ?? v?.renderer?.book;
-    const sections = Array.isArray(book?.sections) ? book.sections : [];
+    const sections = (Array.isArray(book?.sections) ? book.sections : []) as DesktopSection[];
+    const contents = v?.renderer?.getContents?.() || [];
+    const primary = v?.renderer?.primaryIndex ?? 0;
+    const primaryEntry = contents.find((item) => item.index === primary) || contents[0];
+
+    if (options?.online && sections.length > 0) {
+      let primaryText = extractDocumentText(primaryEntry?.doc);
+      if (!primaryText) {
+        primaryText = await readSectionText(sections[primary] || sections[0]);
+      }
+      if (primaryText) {
+        pendingStream = {
+          sections,
+          nextIndex: Math.max(0, primary) + 1,
+          total: sections.length,
+          busy: false,
+          doneSent: false,
+        };
+        return { text: primaryText, chapters: [primaryText], streaming: true };
+      }
+    }
+
     const chapters: string[] = [];
     let totalChars = 0;
-
     if (sections.length > 1) {
       for (let i = 0; i < sections.length; i++) {
-        const section = sections[i] as
-          | {
-              linear?: string;
-              createDocument?: () => Promise<Document>;
-              loadContent?: () => Promise<string>;
-            }
-          | undefined;
+        const section = sections[i];
         if (!section) continue;
         if (section.linear === 'no' && sections.length > 1) continue;
-        let doc: Document | null | undefined;
-        try {
-          if (typeof section.createDocument === 'function') {
-            doc = await section.createDocument();
-          } else if (typeof section.loadContent === 'function') {
-            const html = await section.loadContent();
-            if (typeof DOMParser !== 'undefined') {
-              doc = new DOMParser().parseFromString(html, 'text/html');
-            } else {
-              const parsed = extractDocumentText(null);
-              if (parsed) chapters.push(parsed);
-              continue;
-            }
-          }
-        } catch {
-          continue;
-        }
-        const text = extractDocumentText(doc);
+        const text = await readSectionText(section);
         if (!text) continue;
         chapters.push(text);
         totalChars += text.length;
@@ -171,10 +281,7 @@ export const extractDesktopReaderText = async (view: unknown): Promise<DesktopRe
     }
 
     // 回退：当前已经渲染在视图中的章节
-    const contents = v?.renderer?.getContents?.() || [];
-    const primary = v?.renderer?.primaryIndex;
-    const entry = contents.find((item) => item.index === primary) || contents[0];
-    const fallback = extractDocumentText(entry?.doc);
+    const fallback = extractDocumentText(primaryEntry?.doc);
     return fallback ? { text: fallback, chapters: [fallback] } : { text: '', chapters: [] };
   } catch {
     return { text: '', chapters: [] };

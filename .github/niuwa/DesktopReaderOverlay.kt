@@ -88,6 +88,7 @@ object DesktopOverlayManager {
     private var headerView: View? = null
     private var titleView: TextView? = null
     private var infoView: TextView? = null
+    private var loadMoreHint: TextView? = null
     private var controlsView: View? = null
     private var lockBtn: TextView? = null
     private var settingsPanel: LinearLayout? = null
@@ -101,6 +102,8 @@ object DesktopOverlayManager {
     private var chapters = mutableListOf<String>()
     private var loadedChapters = 0
     private var isAppending = false
+    private var awaitingMore = false
+    private var streamDone = true
     private var settingsVisible = false
     private var bookTitle = ""
     private var savedScrollY = 0
@@ -145,10 +148,12 @@ object DesktopOverlayManager {
         val title: String
         val content: String
         val parsedChapters = mutableListOf<String>()
+        var streamRequested = false
         try {
             val obj = JSONObject(payload)
             title = obj.optString("title", "").trim().ifBlank { "牛蛙小说" }
             content = obj.optString("content", "").trim()
+            streamRequested = obj.optBoolean("streaming", false)
             val chapterArray = obj.optJSONArray("chapters")
             if (chapterArray != null) {
                 for (i in 0 until chapterArray.length()) {
@@ -181,6 +186,8 @@ object DesktopOverlayManager {
         hidden = false
         savedScrollY = 0
         loadedChapters = 0
+        awaitingMore = false
+        streamDone = !streamRequested
         mainHandler.post { showWindow(app, false) }
         return "ok"
     }
@@ -222,6 +229,7 @@ object DesktopOverlayManager {
         headerView = null
         titleView = null
         infoView = null
+        loadMoreHint = null
         controlsView = null
         lockBtn = null
         settingsPanel = null
@@ -232,6 +240,7 @@ object DesktopOverlayManager {
         weightBoldBtn = null
         colorSwatches.clear()
         chapterViews.clear()
+        awaitingMore = false
     }
 
     private fun makeActionButton(
@@ -409,20 +418,55 @@ object DesktopOverlayManager {
         contentText = chapterViews.lastOrNull()
     }
 
+    private fun updateLoadMoreHint() {
+        val hint = loadMoreHint ?: return
+        hint.visibility = if (awaitingMore && !streamDone && !fixed && !hidden) View.VISIBLE else View.GONE
+    }
+
     private fun maybeLoadMore() {
-        if (isAppending || hidden || loadedChapters >= chapters.size) return
+        if (isAppending || hidden) return
         val app = appContext ?: return
         val sv = scrollView ?: return
         val child = sv.getChildAt(0) ?: return
         if (sv.height <= 0 || child.height <= 0) return
         if (sv.scrollY + sv.height >= child.height - dp(app, 240f)) {
-            isAppending = true
-            appendNextChapters(3)
-            isAppending = false
-            sv.post {
-                if (!hidden && running) maybeLoadMore()
+            if (loadedChapters < chapters.size) {
+                isAppending = true
+                appendNextChapters(3)
+                isAppending = false
+                sv.post {
+                    if (!hidden && running) maybeLoadMore()
+                }
+            } else if (!streamDone) {
+                awaitingMore = true
+                updateLoadMoreHint()
             }
         }
+    }
+
+    fun needsMoreChapters(): Boolean = running && awaitingMore
+
+    fun appendChapters(payload: String): Boolean {
+        if (!running) return false
+        mainHandler.post {
+            if (!running) return@post
+            try {
+                val obj = JSONObject(payload)
+                val arr = obj.optJSONArray("chapters")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val chapter = arr.optString(i, "").trim()
+                        if (chapter.isNotEmpty()) chapters.add(chapter)
+                    }
+                }
+                if (obj.optBoolean("done", false)) streamDone = true
+                awaitingMore = false
+                updateLoadMoreHint()
+                maybeLoadMore()
+            } catch (_: Throwable) {
+            }
+        }
+        return true
     }
 
     private fun buildSettingsPanel(app: Context): LinearLayout {
@@ -684,6 +728,16 @@ object DesktopOverlayManager {
         }
         infoView = info
 
+        val hint = TextView(app).apply {
+            text = "正在加载后续章节…"
+            textSize = 11f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#B8FFFFFF"))
+            setPadding(0, dp(app, 3f), 0, dp(app, 3f))
+            visibility = View.GONE
+        }
+        loadMoreHint = hint
+
         val panel = buildSettingsPanel(app)
         settingsPanel = panel
 
@@ -728,6 +782,7 @@ object DesktopOverlayManager {
 
         root.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         root.addView(scroller, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, textHeight))
+        root.addView(hint, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         root.addView(info, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         root.addView(panel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         root.addView(controls, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -873,6 +928,7 @@ object DesktopOverlayManager {
             params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         }
         for (tv in chapterViews) applyTextShadow(tv)
+        updateLoadMoreHint()
         try {
             wm.updateViewLayout(root, params)
         } catch (_: Throwable) {
@@ -1066,4 +1122,10 @@ class NovelOverlayBridge(context: Context) {
 
     @JavascriptInterface
     fun isFixed(): Boolean = DesktopOverlayManager.isFixed()
+
+    @JavascriptInterface
+    fun needsMoreChapters(): Boolean = DesktopOverlayManager.needsMoreChapters()
+
+    @JavascriptInterface
+    fun appendChapters(payload: String): Boolean = DesktopOverlayManager.appendChapters(payload)
 }
