@@ -17,7 +17,6 @@ import {
 import ModalPortal from '@/components/ModalPortal';
 import { useEnv } from '@/context/EnvContext';
 import { requestStoragePermission } from '@/utils/permission';
-import { NOVEL_DOWNLOAD_FORMATS } from '@/services/niuwa/onlineNovelLibrary';
 import {
   cancelNovelDownload,
   clearFinishedNovelDownloads,
@@ -306,35 +305,9 @@ const NovelDownloadPanel: React.FC<NovelDownloadPanelProps> = ({ open, onClose }
                 </section>
 
                 <section className='border-base-200 bg-base-100 rounded-xl border p-3'>
-                  <div className='text-sm font-bold'>下载格式</div>
-                  <div className='text-base-content/55 mt-0.5 text-[11px] leading-relaxed'>
-                    EPUB 会把章节里的插图一起打包进书里，离线也能看图；TXT 只保留文字和图片地址。
-                  </div>
-                  <div className='mt-2 grid grid-cols-3 gap-2'>
-                    {NOVEL_DOWNLOAD_FORMATS.map((item) => (
-                      <button
-                        key={item.value}
-                        type='button'
-                        title={item.hint}
-                        onClick={() => updateNovelDownloadSettings({ format: item.value })}
-                        className={clsx(
-                          'btn btn-sm',
-                          settings.format === item.value ? 'btn-primary' : 'btn-outline',
-                        )}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
-                  <div className='text-base-content/45 mt-2 text-[10px] leading-relaxed'>
-                    {NOVEL_DOWNLOAD_FORMATS.find((item) => item.value === settings.format)?.hint}
-                  </div>
-                </section>
-
-                <section className='border-base-200 bg-base-100 rounded-xl border p-3'>
                   <div className='text-sm font-bold'>下载小说保存路径</div>
                   <div className='text-base-content/55 mt-0.5 text-[11px] leading-relaxed'>
-                    下载完成后会在所选目录额外保存一份与所选格式一致的文件，同时保留书架书籍，方便导出和备份。
+                    下载完成后会在所选目录额外保存一份 TXT 文件，同时保留书架书籍，方便导出和备份。
                   </div>
                   <div
                     className='bg-base-200/70 text-base-content/80 mt-2 break-all rounded-lg px-2.5 py-2 text-[11px] leading-relaxed'

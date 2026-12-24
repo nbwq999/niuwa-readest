@@ -16,7 +16,9 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.Icon
 import android.graphics.drawable.StateListDrawable
 import android.net.Uri
@@ -82,20 +84,29 @@ object DesktopOverlayManager {
     const val ACTION_STOP = "com.bilingify.readest.NIUWA_STOP_OVERLAY"
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    // 视觉规范：按 Apple HIG 深色语义色定义表面、文字、填充与强调色，对比度逐项核算（白字/强调填充 4.59:1，
-    // 主文本 15.6:1，次级文本 5.9:1，警示红 6.1:1，选中态文字 4.8:1）。
-    private val COLOR_SURFACE = 0xF21C1C1E.toInt()
-    private val COLOR_SURFACE_STROKE = 0x1FFFFFFF
-    private val COLOR_LABEL = 0xFFF5F5F7.toInt()
-    private val COLOR_LABEL_2 = 0x99EBEBF5.toInt()
-    private val COLOR_FILL = 0x3D787880
-    private val COLOR_FILL_STRONG = 0x5C787880
-    private val COLOR_ACCENT = 0xFF0A84FF.toInt()
-    private val COLOR_ACCENT_TEXT = 0xFF4DA3FF.toInt()
-    private val COLOR_ACCENT_FILL = 0xFF0974DF.toInt()
-    private val COLOR_ACCENT_FILL_PRESSED = 0xFF0A63C0.toInt()
-    private val COLOR_DANGER = 0xFFFF6B6B.toInt()
-    private val COLOR_SEPARATOR = 0x2E545458
+    // 视觉规范：Desktop Glass（深色钢蓝玻璃）。玻璃只做表层，正文整卡保留足够遮色，
+    // 保证在任意游戏画面上文字对比度仍高于 WCAG 2.2 的 4.5:1：主文本约 14:1，次级文本约 9:1，
+    // 强调按钮为浅青底 + 深墨字（约 11:1）。渐变的白色微光只叠在玻璃面上缘，不给文字降透明度。
+    private val COLOR_SURFACE_TOP = 0xEE12293D.toInt()
+    private val COLOR_SURFACE_BOTTOM = 0xF20A1926.toInt()
+    private val COLOR_SURFACE_STROKE = 0x33D9EFFF
+    private val COLOR_SHEEN = 0x1FFFFFFF
+    private val COLOR_LABEL = 0xFFF3F8FE.toInt()
+    private val COLOR_LABEL_2 = 0xFFCFDEEB.toInt()
+    private val COLOR_FILL = 0x1FFFFFFF
+    private val COLOR_FILL_STRONG = 0x33FFFFFF
+    private val COLOR_ACCENT = 0xFFA0E4EE.toInt()
+    private val COLOR_ACCENT_TEXT = 0xFFA0E4EE.toInt()
+    private val COLOR_ACCENT_FILL = 0xFFA4E6ED.toInt()
+    private val COLOR_ACCENT_FILL_PRESSED = 0xFF8AD6E0.toInt()
+    private val COLOR_ON_ACCENT = 0xFF10313F.toInt()
+    private val COLOR_DANGER = 0xFFFF9A9A.toInt()
+    private val COLOR_DANGER_FILL = 0x1FFF8E8E
+    private val COLOR_SEPARATOR = 0x1FD9EFFF
+    private val COLOR_PLATE = 0xF0172B3D.toInt()
+    private val RADIUS_CARD = 22f
+    private val RADIUS_PLATE = 16f
+    private val RADIUS_PILL = 999f
 
     private val TEXT_COLORS = intArrayOf(
         Color.WHITE,
@@ -215,24 +226,60 @@ object DesktopOverlayManager {
     private var serifFont = ""
     private var sansSerifFont = ""
 
-    private fun cardBackground(app: Context): GradientDrawable = GradientDrawable().apply {
-        setColor(COLOR_SURFACE)
-        cornerRadius = dp(app, 20f).toFloat()
-        setStroke(dp(app, 1f), COLOR_SURFACE_STROKE)
+    /** 玻璃面：上缘略亮、下缘更沉的竖向渐变，外描 1dp 冷白边，再叠一层顶部微光。 */
+    private fun cardBackground(app: Context): Drawable {
+        val radius = dp(app, RADIUS_CARD).toFloat()
+        val surface = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(COLOR_SURFACE_TOP, COLOR_SURFACE_BOTTOM),
+        ).apply {
+            cornerRadius = radius
+            setStroke(dp(app, 1f), COLOR_SURFACE_STROKE)
+        }
+        val sheen = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(COLOR_SHEEN, 0x00FFFFFF),
+        ).apply {
+            cornerRadius = radius
+        }
+        return LayerDrawable(arrayOf(surface, sheen)).apply {
+            setLayerInset(1, dp(app, 1f), dp(app, 1f), dp(app, 1f), dp(app, 1f))
+        }
     }
 
-    private fun roundedBackground(app: Context, fill: Int, pressed: Int, radiusDp: Float): StateListDrawable {
+    private fun roundedBackground(
+        app: Context,
+        fill: Int,
+        pressed: Int,
+        radiusDp: Float,
+        strokeColor: Int = 0,
+    ): StateListDrawable {
         val normal = GradientDrawable().apply {
             setColor(fill)
             cornerRadius = dp(app, radiusDp).toFloat()
+            if (strokeColor != 0) setStroke(dp(app, 1f), strokeColor)
         }
         val down = GradientDrawable().apply {
             setColor(pressed)
             cornerRadius = dp(app, radiusDp).toFloat()
+            if (strokeColor != 0) setStroke(dp(app, 1f), strokeColor)
         }
         return StateListDrawable().apply {
             addState(intArrayOf(android.R.attr.state_pressed), down)
             addState(intArrayOf(), normal)
+        }
+    }
+
+    /** 按下缩到 0.976 再回弹，只表意不推迟点击（触摸事件照常向下传递）。 */
+    private fun attachPressFeedback(view: View) {
+        view.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN ->
+                    v.animate().scaleX(0.976f).scaleY(0.976f).setDuration(120L).start()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(180L).start()
+            }
+            false
         }
     }
 
@@ -538,21 +585,24 @@ object DesktopOverlayManager {
         textColor: Int,
         bgColor: Int,
         pressedColor: Int,
+        strokeColor: Int = COLOR_SURFACE_STROKE,
         onClick: () -> Unit,
     ): TextView {
         return TextView(context).apply {
             text = label
-            textSize = 14f
+            textSize = 13.5f
+            letterSpacing = 0.02f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
             setTextColor(textColor)
-            setPadding(dp(context, 6f), 0, dp(context, 6f), 0)
+            setPadding(dp(context, 8f), 0, dp(context, 8f), 0)
             maxLines = 1
             includeFontPadding = false
             isClickable = true
             isFocusable = true
-            background = roundedBackground(context, bgColor, pressedColor, 12f)
+            background = roundedBackground(context, bgColor, pressedColor, RADIUS_PILL, strokeColor)
             setOnClickListener { onClick() }
+            attachPressFeedback(this)
         }
     }
 
@@ -562,13 +612,14 @@ object DesktopOverlayManager {
             textSize = 13f
             gravity = Gravity.CENTER
             setPadding(dp(context, 12f), 0, dp(context, 12f), 0)
-            minWidth = dp(context, 44f)
+            minWidth = dp(context, 48f)
             minHeight = dp(context, 30f)
             includeFontPadding = false
             maxLines = 1
             isClickable = true
             isFocusable = true
             setOnClickListener { onClick() }
+            attachPressFeedback(this)
             styleChip(this, false)
         }
     }
@@ -576,20 +627,20 @@ object DesktopOverlayManager {
     private fun styleChip(view: TextView, selected: Boolean) {
         val context = view.context
         val normal = GradientDrawable().apply {
-            setColor(if (selected) 0x3D0A84FF else COLOR_FILL)
-            cornerRadius = dp(context, 8f).toFloat()
-            if (selected) setStroke(dp(context, 1f), COLOR_ACCENT)
+            setColor(if (selected) 0x33A4E6ED else COLOR_FILL)
+            cornerRadius = dp(context, RADIUS_PILL).toFloat()
+            setStroke(dp(context, 1f), if (selected) 0x99A4E6ED.toInt() else 0x1FD9EFFF)
         }
         val pressed = GradientDrawable().apply {
-            setColor(if (selected) 0x5C0A84FF else COLOR_FILL_STRONG)
-            cornerRadius = dp(context, 8f).toFloat()
-            if (selected) setStroke(dp(context, 1f), COLOR_ACCENT)
+            setColor(if (selected) 0x4DA4E6ED else COLOR_FILL_STRONG)
+            cornerRadius = dp(context, RADIUS_PILL).toFloat()
+            setStroke(dp(context, 1f), if (selected) 0xCCA4E6ED.toInt() else COLOR_SURFACE_STROKE)
         }
         view.background = StateListDrawable().apply {
             addState(intArrayOf(android.R.attr.state_pressed), pressed)
             addState(intArrayOf(), normal)
         }
-        // 选中态用浅一档的强调色，保证在浅色填充上仍有 4.8:1。
+        // 选中态文字用浅青强调色，叠在 20% 青色填充上仍有 8:1 以上。
         view.setTextColor(if (selected) COLOR_ACCENT_TEXT else COLOR_LABEL)
     }
 
@@ -856,7 +907,7 @@ object DesktopOverlayManager {
         val alpha = (Color.alpha(textColor) * fontAlphaPercent / 100).coerceIn(0, 255)
         view.setTextColor(Color.argb(alpha, Color.red(textColor), Color.green(textColor), Color.blue(textColor)))
         applyTextShadow(view)
-        view.setPadding(0, dp(app, 4f), 0, dp(app, 4f))
+        view.setPadding(0, dp(app, 6f), 0, dp(app, 6f))
         view.includeFontPadding = false
         view.setTextIsSelectable(false)
         // 宽度变化时按原段落（保留换行与段首缩进）自动换行，不截断、不横向滚动。
@@ -1097,18 +1148,19 @@ object DesktopOverlayManager {
             text = "◢"
             textSize = 15f
             gravity = Gravity.BOTTOM or Gravity.END
-            setTextColor(0x8CEBEBF5.toInt())
+            setTextColor(0x99F3F8FE.toInt())
             includeFontPadding = false
-            setPadding(0, 0, dp(app, 5f), dp(app, 3f))
+            setPadding(0, 0, dp(app, 6f), dp(app, 4f))
             contentDescription = "拖动调整正文显示区域大小"
             isClickable = true
             background = GradientDrawable().apply {
-                setColor(0x14FFFFFF)
+                setColor(0x1FF3F8FE)
+                setStroke(dp(app, 1f), COLOR_SURFACE_STROKE)
                 setCornerRadii(
                     floatArrayOf(
                         0f, 0f,
                         0f, 0f,
-                        dp(app, 20f).toFloat(), dp(app, 20f).toFloat(),
+                        dp(app, RADIUS_CARD).toFloat(), dp(app, RADIUS_CARD).toFloat(),
                         0f, 0f,
                     ),
                 )
@@ -1178,19 +1230,33 @@ object DesktopOverlayManager {
         val panel = LinearLayout(app).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.VISIBLE
-            setPadding(dp(app, 12f), dp(app, 10f), dp(app, 12f), dp(app, 12f))
-            background = GradientDrawable().apply {
-                setColor(0x14FFFFFF)
-                cornerRadius = dp(app, 12f).toFloat()
+            setPadding(dp(app, 14f), dp(app, 12f), dp(app, 14f), dp(app, 14f))
+            // 设置区是「弹层」，用比卡片更亮一档的玻璃面板 + 自身描边，保证控件与文字都有可读底。
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(COLOR_PLATE, 0xF00F2130.toInt()),
+            ).apply {
+                cornerRadius = dp(app, RADIUS_PLATE).toFloat()
+                setStroke(dp(app, 1f), COLOR_SURFACE_STROKE)
             }
         }
+        val panelTitle = TextView(app).apply {
+            text = "显示设置"
+            textSize = 10f
+            letterSpacing = 0.12f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(COLOR_ACCENT_TEXT)
+            setPadding(0, 0, 0, dp(app, 6f))
+            includeFontPadding = false
+        }
+        panel.addView(panelTitle)
         val fontInfo = TextView(app).apply {
             text = displayFontName()
-            textSize = 11f
+            textSize = 10.5f
             setTextColor(COLOR_LABEL_2)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, 0, 0, dp(app, 6f))
+            setPadding(0, 0, 0, dp(app, 8f))
         }
         panel.addView(fontInfo)
 
@@ -1430,9 +1496,9 @@ object DesktopOverlayManager {
 
         // 外层 FrameLayout 用于把缩放手柄叠放在右下角；内层 LinearLayout 保持原有纵向布局。
         val windowRoot = FrameLayout(app).apply {
-            setPadding(dp(app, 16f), dp(app, 8f), dp(app, 16f), dp(app, 14f))
+            setPadding(dp(app, 16f), dp(app, 10f), dp(app, 16f), dp(app, 16f))
             background = cardBackground(app)
-            elevation = dp(app, 12f).toFloat()
+            elevation = dp(app, 14f).toFloat()
         }
         val root = LinearLayout(app).apply {
             orientation = LinearLayout.VERTICAL
@@ -1444,14 +1510,16 @@ object DesktopOverlayManager {
             minimumHeight = dp(app, 14f)
         }
         val grabber = View(app).apply {
-            background = GradientDrawable().apply {
-                setColor(0x40EBEBF5)
-                cornerRadius = dp(app, 2.5f).toFloat()
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(0x1FF3F8FE, 0x66F3F8FE, 0x1FF3F8FE),
+            ).apply {
+                cornerRadius = dp(app, RADIUS_PILL).toFloat()
             }
         }
         grabberRow.addView(
             grabber,
-            FrameLayout.LayoutParams(dp(app, 34f), dp(app, 5f), Gravity.CENTER),
+            FrameLayout.LayoutParams(dp(app, 40f), dp(app, 4f), Gravity.CENTER),
         )
         grabberView = grabberRow
 
@@ -1463,7 +1531,8 @@ object DesktopOverlayManager {
         headerView = header
         val title = TextView(app).apply {
             this.text = "《$bookTitle》"
-            textSize = 15f
+            textSize = 15.5f
+            letterSpacing = 0.01f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setTextColor(COLOR_LABEL)
             maxLines = 1
@@ -1476,10 +1545,11 @@ object DesktopOverlayManager {
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(COLOR_LABEL)
-            setPadding(dp(app, 12f), dp(app, 6f), dp(app, 12f), dp(app, 6f))
-            minHeight = dp(app, 28f)
+            setPadding(dp(app, 14f), dp(app, 6f), dp(app, 14f), dp(app, 6f))
+            minHeight = dp(app, 30f)
             includeFontPadding = false
-            background = roundedBackground(app, COLOR_FILL, COLOR_FILL_STRONG, 14f)
+            letterSpacing = 0.02f
+            background = roundedBackground(app, COLOR_FILL, COLOR_FILL_STRONG, RADIUS_PILL, COLOR_SURFACE_STROKE)
             isClickable = true
             visibility = View.GONE
             setOnClickListener {
@@ -1488,6 +1558,7 @@ object DesktopOverlayManager {
                     Toast.makeText(app, "已解锁，可拖动调整位置", Toast.LENGTH_SHORT).show()
                 }
             }
+            attachPressFeedback(this)
         }
         lockBtn = lock
         header.addView(title)
@@ -1523,10 +1594,11 @@ object DesktopOverlayManager {
 
         val info = TextView(app).apply {
             textSize = 11f
+            letterSpacing = 0.01f
             setTextColor(COLOR_LABEL_2)
             maxLines = 3
-            setLineSpacing(dp(app, 2f).toFloat(), 1.1f)
-            setPadding(0, dp(app, 6f), 0, dp(app, 6f))
+            setLineSpacing(dp(app, 3f).toFloat(), 1.15f)
+            setPadding(0, dp(app, 8f), 0, dp(app, 8f))
             text = "拖动标题移动位置 · 拖动右下角调整正文大小\n固定后单指双击开/关自动阅读 · 双指长按 1 秒隐藏"
         }
         infoView = info
@@ -1534,9 +1606,10 @@ object DesktopOverlayManager {
         val hint = TextView(app).apply {
             text = "正在加载后续章节…"
             textSize = 11f
+            letterSpacing = 0.02f
             gravity = Gravity.CENTER
             setTextColor(COLOR_LABEL_2)
-            setPadding(0, dp(app, 6f), 0, dp(app, 2f))
+            setPadding(0, dp(app, 8f), 0, dp(app, 2f))
             visibility = View.GONE
         }
         loadMoreHint = hint
@@ -1568,6 +1641,7 @@ object DesktopOverlayManager {
         // 按钮使用固定宽度，拖动改变悬浮窗大小时按钮尺寸保持不变；只保留「固定位置」一个强调按钮。
         val settingsBtn = makeActionButton(
             app, "设置", COLOR_LABEL, COLOR_FILL, COLOR_FILL_STRONG,
+            COLOR_SURFACE_STROKE,
         ) {
             if (fixed || hidden) return@makeActionButton
             settingsVisible = !settingsVisible
@@ -1579,7 +1653,8 @@ object DesktopOverlayManager {
         }
         settingsButton = settingsBtn
         val fixBtn = makeActionButton(
-            app, "固定位置", Color.WHITE, COLOR_ACCENT_FILL, COLOR_ACCENT_FILL_PRESSED,
+            app, "固定位置", COLOR_ON_ACCENT, COLOR_ACCENT_FILL, COLOR_ACCENT_FILL_PRESSED,
+            0x00000000,
         ) {
             if (!fixed && !hidden) {
                 savedScrollY = scrollView?.scrollY ?: 0
@@ -1589,18 +1664,19 @@ object DesktopOverlayManager {
             }
         }
         val closeBtn = makeActionButton(
-            app, "退出", COLOR_DANGER, Color.TRANSPARENT, 0x1FFF6B6B,
+            app, "退出", COLOR_DANGER, COLOR_DANGER_FILL, 0x33FF8E8E,
+            0x33FF9A9A,
         ) { stop() }
         val btnWidthPx = dp(app, 74f)
         val btnHeightPx = dp(app, 44f)
         controls.addView(settingsBtn, LinearLayout.LayoutParams(btnWidthPx, btnHeightPx).also {
-            it.setMargins(dp(app, 3f), dp(app, 10f), dp(app, 3f), 0)
+            it.setMargins(dp(app, 4f), dp(app, 10f), dp(app, 4f), 0)
         })
         controls.addView(fixBtn, LinearLayout.LayoutParams(btnWidthPx, btnHeightPx).also {
-            it.setMargins(dp(app, 3f), dp(app, 10f), dp(app, 3f), 0)
+            it.setMargins(dp(app, 4f), dp(app, 10f), dp(app, 4f), 0)
         })
         controls.addView(closeBtn, LinearLayout.LayoutParams(btnWidthPx, btnHeightPx).also {
-            it.setMargins(dp(app, 3f), dp(app, 10f), dp(app, 3f), 0)
+            it.setMargins(dp(app, 4f), dp(app, 10f), dp(app, 4f), 0)
         })
         controlsView = controls
 
@@ -1611,7 +1687,7 @@ object DesktopOverlayManager {
         root.addView(info, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         root.addView(panelScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         root.addView(divider, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(app, 1f)).also {
-            it.topMargin = dp(app, 4f)
+            it.topMargin = dp(app, 6f)
         })
         root.addView(controls, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         windowRoot.addView(
@@ -1819,8 +1895,8 @@ object DesktopOverlayManager {
             params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         } else {
             root.background = cardBackground(app)
-            root.elevation = dp(app, 12f).toFloat()
-            root.setPadding(dp(app, 16f), dp(app, 8f), dp(app, 16f), dp(app, 14f))
+            root.elevation = dp(app, 14f).toFloat()
+            root.setPadding(dp(app, 16f), dp(app, 10f), dp(app, 16f), dp(app, 16f))
             // 底部留出缩放手柄的位置，避免手柄压住「退出」等按钮。
             columnRoot?.setPadding(0, 0, 0, dp(app, 30f))
             grabberView?.visibility = View.VISIBLE

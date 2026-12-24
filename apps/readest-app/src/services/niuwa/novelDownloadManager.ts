@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import type { Book } from '@/types/book';
 import { eventDispatcher } from '@/utils/event';
-import { buildOnlineNovelFiles, type NovelDownloadFormat } from './onlineNovelLibrary';
+import { buildOnlineNovelFiles } from './onlineNovelLibrary';
 
 export type NovelDownloadStatus =
   | 'queued'
@@ -36,8 +36,6 @@ export interface NovelDownloadSettings {
   speedLimitEnabled: boolean;
   /** 全局限速值，单位 KB/s */
   speedLimitKBps: number;
-  /** 下载产出的文件格式 */
-  format: NovelDownloadFormat;
 }
 
 const SETTINGS_KEY = 'niuwa_novel_download_settings_v1';
@@ -47,7 +45,6 @@ const DEFAULT_DOWNLOAD_SETTINGS: NovelDownloadSettings = {
   savePath: '',
   speedLimitEnabled: false,
   speedLimitKBps: 512,
-  format: 'epub',
 };
 
 const normalizeDownloadSettings = (
@@ -64,10 +61,6 @@ const normalizeDownloadSettings = (
     speedLimitKBps: Number.isFinite(speedLimitKBps)
       ? Math.min(100000, Math.max(1, Math.round(speedLimitKBps)))
       : DEFAULT_DOWNLOAD_SETTINGS.speedLimitKBps,
-    format:
-      raw?.format === 'txt' || raw?.format === 'epub' || raw?.format === 'html'
-        ? raw.format
-        : DEFAULT_DOWNLOAD_SETTINGS.format,
   };
 };
 
@@ -299,13 +292,13 @@ const exportNovelFileToSavePath = async (
   const appService = await env.getAppService();
   if (!appService) throw new Error('保存文件服务不可用');
   const author = (task.book.author || '').trim();
-  const ext = (/\.([a-z0-9]+)$/i.exec(file.name)?.[1] || 'txt').toLowerCase();
-  const filename = `${sanitizeFilename(task.book.title || '未命名小说')}${author ? `-${sanitizeFilename(author)}` : ''}.${ext}`;
+  const filename = `${sanitizeFilename(task.book.title || '未命名小说')}${author ? `-${sanitizeFilename(author)}` : ''}.txt`;
   const dir = savePath.replace(/[\\/]+$/g, '');
   const fullPath = `${dir}/${filename}`;
   try {
     await appService.createDir(dir, 'None', true).catch(() => {});
-    await appService.writeFile(fullPath, 'None', file);
+    const content = await file.text();
+    await appService.writeFile(fullPath, 'None', content);
     return fullPath;
   } catch (err) {
     const reason = err instanceof Error ? err.message : '未知错误';
@@ -329,9 +322,8 @@ const runTask = async (task: RuntimeTask): Promise<void> => {
   }
   updateRecord(id, { status: 'downloading', error: undefined }, true);
   try {
-    const { file } = await buildOnlineNovelFiles(
+    const { txtFile, epubFile } = await buildOnlineNovelFiles(
       task.book,
-      downloadSettings.format,
       (done, total) => {
         // 暂停时仍可能有已在途的章节返回，只更新进度，不改变暂停状态。
         updateRecord(id, { done, total });
@@ -354,9 +346,9 @@ const runTask = async (task: RuntimeTask): Promise<void> => {
       },
       true,
     );
-    const savedPath = await exportNovelFileToSavePath(task, file);
+    const savedPath = await exportNovelFileToSavePath(task, txtFile);
     if (task.cancelled) throw new Error('NIUWA_NOVEL_DOWNLOAD_CANCELLED');
-    const ok = await task.importFile(file);
+    const ok = await task.importFile(epubFile);
     if (!ok) throw new Error('导入书库失败');
     if (task.cancelled) throw new Error('NIUWA_NOVEL_DOWNLOAD_CANCELLED');
     const finalRecord = records.find((record) => record.id === id);
