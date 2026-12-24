@@ -70,6 +70,8 @@ object DesktopOverlayManager {
     private const val KEY_OVERLAY_WIDTH = "overlay_width"
     private const val KEY_TEXT_HEIGHT = "text_height"
     private const val KEY_AUTO_SCROLL_SPEED = "auto_scroll_speed"
+    private const val KEY_POS_REL_X = "pos_rel_x"
+    private const val KEY_POS_REL_Y = "pos_rel_y"
     private const val TWO_FINGER_PRESS_MS = 1000L
     private const val AUTO_SCROLL_FRAME_MS = 16L
     private const val AUTO_SCROLL_FRAME_SEC = 0.016f
@@ -167,6 +169,9 @@ object DesktopOverlayManager {
     private var autoSpeedLabel: TextView? = null
     private var twoFingerRunnable: Runnable? = null
     private var twoFingerActive = false
+    // 悬浮窗位置以「可移动范围内的比例」记录，横竖屏来回切换不会累积漂移。
+    private var posRelX = -1f
+    private var posRelY = -1f
     private var downX = 0f
     private var downY = 0f
     private var twoFingerDownX = 0f
@@ -329,6 +334,36 @@ object DesktopOverlayManager {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             )
+        }
+    }
+
+    /** 记录当前位置占「可移动范围」的比例：屏幕或窗口尺寸变化后据此还原，不会漂移。 */
+    private fun captureRelPosition(x: Int, y: Int) {
+        val root = rootView
+        val winW = windowParams?.width?.takeIf { it > 0 } ?: root?.width ?: 0
+        val winH = root?.height?.takeIf { it > 0 } ?: 0
+        val spanX = max(0, screenWidth - winW)
+        val spanY = max(0, screenHeight - winH)
+        posRelX = if (spanX > 0) (x.toFloat() / spanX).coerceIn(0f, 1f) else 0f
+        posRelY = if (spanY > 0) (y.toFloat() / spanY).coerceIn(0f, 1f) else 0f
+    }
+
+    /** 按记录的比例把窗口放回原位；横竖屏切换只换屏幕尺寸，不改变悬浮窗相对位置。 */
+    private fun applyRelPosition(app: Context) {
+        val wm = windowManager ?: return
+        val root = rootView ?: return
+        val p = windowParams ?: return
+        if (posRelX < 0f || posRelY < 0f) return
+        val winW = p.width.takeIf { it > 0 } ?: root.width
+        val winH = root.height.takeIf { it > 0 } ?: return
+        if (winW <= 0 || winH <= 0) return
+        val spanX = max(0, screenWidth - winW)
+        val spanY = max(0, screenHeight - winH)
+        p.x = (posRelX * spanX).toInt().coerceIn(0, spanX)
+        p.y = (posRelY * spanY).toInt().coerceIn(0, spanY)
+        try {
+            wm.updateViewLayout(root, p)
+        } catch (_: Throwable) {
         }
     }
 
@@ -764,8 +799,15 @@ object DesktopOverlayManager {
     }
 
     private fun prefsSavePosition(app: Context, x: Int, y: Int) {
-        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_X, x).putInt(KEY_Y, y).apply()
+        val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.edit().putInt(KEY_X, x).putInt(KEY_Y, y).apply()
+        // 布局完成后再取窗口高度，比例才算得准。
+        mainHandler.post {
+            if (!running) return@post
+            val p = windowParams ?: return@post
+            captureRelPosition(p.x, p.y)
+            prefs.edit().putFloat(KEY_POS_REL_X, posRelX).putFloat(KEY_POS_REL_Y, posRelY).apply()
+        }
     }
 
     private fun displayFontName(): String {
@@ -1596,6 +1638,8 @@ object DesktopOverlayManager {
             gravity = Gravity.TOP or Gravity.START
         }
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        posRelX = prefs.getFloat(KEY_POS_REL_X, -1f)
+        posRelY = prefs.getFloat(KEY_POS_REL_Y, -1f)
         val savedX = prefs.getInt(KEY_X, Int.MIN_VALUE)
         val savedY = prefs.getInt(KEY_Y, Int.MIN_VALUE)
         params.x = if (savedX != Int.MIN_VALUE && savedX in 0..max(0, screenWidth - width)) {
@@ -1657,6 +1701,15 @@ object DesktopOverlayManager {
             Toast.makeText(app, "悬浮窗创建失败：${t.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
             return
         }
+        // 首次布局完成后按比例落位；没有记录过比例时，把当前默认位置记成比例供后续旋转还原。
+        windowRoot.post {
+            if (!running) return@post
+            if (posRelX >= 0f && posRelY >= 0f) {
+                applyRelPosition(app)
+            } else {
+                windowParams?.let { captureRelPosition(it.x, it.y) }
+            }
+        }
         val callbacks = object : ComponentCallbacks {
             override fun onConfigurationChanged(newConfig: Configuration) {
                 mainHandler.post { relayoutForRotation() }
@@ -1716,9 +1769,13 @@ object DesktopOverlayManager {
         val newWidth = effectiveWidth(app)
         params.width = newWidth
         applyLayoutSizing(app)
-        val rootH = root.height.takeIf { it > 0 } ?: dp(app, 220f)
-        params.x = params.x.coerceIn(0, max(0, screenWidth - newWidth))
-        params.y = params.y.coerceIn(0, max(0, screenHeight - rootH))
+        // 横竖屏只换屏幕尺寸：位置按记录的比例还原，来回切换都停在原处，不会被裁到新屏幕边缘。
+        val spanX = max(0, screenWidth - newWidth)
+        val spanY = max(0, screenHeight - (root.height.takeIf { it > 0 } ?: dp(app, 220f)))
+        params.x = if (posRelX >= 0f) (posRelX * spanX).toInt() else params.x
+        params.y = if (posRelY >= 0f) (posRelY * spanY).toInt() else params.y
+        params.x = params.x.coerceIn(0, spanX)
+        params.y = params.y.coerceIn(0, spanY)
         try {
             wm.updateViewLayout(root, params)
         } catch (_: Throwable) {
@@ -1729,7 +1786,11 @@ object DesktopOverlayManager {
             tv.invalidate()
         }
         root.requestLayout()
-        root.post { clampWindowToBounds(app) }
+        // 重新布局后窗口高度可能变化，再按比例校正一次并写回比例，保证多次旋转也不漂移。
+        root.post {
+            applyRelPosition(app)
+            windowParams?.let { captureRelPosition(it.x, it.y) }
+        }
     }
 
     private fun applyModeVisual(app: Context) {
