@@ -23,7 +23,9 @@ export const isOnlineNovelUrl = (url?: string | null): boolean =>
   !!url && url.startsWith(ONLINE_NOVEL_SCHEME);
 
 export const parseOnlineNovelUrl = (url: string): OnlineNovelRef => {
-  const raw = JSON.parse(decodeURIComponent(url.slice(ONLINE_NOVEL_SCHEME.length))) as OnlineNovelRef;
+  const raw = JSON.parse(
+    decodeURIComponent(url.slice(ONLINE_NOVEL_SCHEME.length)),
+  ) as OnlineNovelRef;
   return {
     key: String(raw.key || ''),
     bookId: String(raw.bookId || ''),

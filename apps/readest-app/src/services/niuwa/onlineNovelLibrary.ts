@@ -21,7 +21,9 @@ import {
 } from '@/utils/onlineLibrary';
 import { generateCoverSvg } from '@/services/send/conversion/coverGenerator';
 import { rasterizeCoverSvg } from '@/services/rss/feedBook';
-import { createTextBookFile, TxtToEpubConverter } from '@/utils/txt';
+import { createTextBookFile } from '@/utils/txt';
+import { buildNovelEpub } from './novelEpub';
+import { parseNovelContent, type NovelBlock } from './novelHtml';
 import {
   buildOnlineNovelUrl,
   onlineNovelHash,
@@ -160,18 +162,65 @@ const NOVEL_DOWNLOAD_CANCELLED = 'NIUWA_NOVEL_DOWNLOAD_CANCELLED';
  * 6 路并发抓章节，失败章节写入提示占位，不中断整本下载。
  * 支持通过 control 实时暂停、继续和取消。
  */
-export interface OnlineNovelDownloadFiles {
-  /** 供用户保存到自选目录的 TXT 副本 */
-  txtFile: File;
-  /** 直接入库的 EPUB，省去导库阶段的 TXT→EPUB 转换 */
-  epubFile: File;
+export type NovelDownloadFormat = 'txt' | 'epub' | 'html';
+
+export const NOVEL_DOWNLOAD_FORMATS: { value: NovelDownloadFormat; label: string; hint: string }[] =
+  [
+    { value: 'epub', label: 'EPUB', hint: '带插图，阅读器直接打开，推荐' },
+    { value: 'txt', label: 'TXT', hint: '纯文本，兼容性最好，图片只保留地址' },
+    { value: 'html', label: 'HTML', hint: '单文件网页，图片仍从源站加载' },
+  ];
+
+export interface OnlineNovelDownloadFile {
+  file: File;
+  format: NovelDownloadFormat;
 }
+
+const buildHtmlBook = (
+  title: string,
+  author: string,
+  sourceName: string,
+  chapters: { title: string; blocks: NovelBlock[] }[],
+): File => {
+  const esc = (text: string) =>
+    text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const body = chapters
+    .map((chapter) => {
+      const inner = chapter.blocks
+        .map((block) =>
+          block.type === 'p'
+            ? `<p>${esc(block.text)}</p>`
+            : `<div class="novel-image"><img src="${esc(block.src)}" alt="${esc(block.alt)}" loading="lazy"/></div>`,
+        )
+        .join('');
+      return `<section><h2>${esc(chapter.title)}</h2>${inner}</section>`;
+    })
+    .join('\n');
+  const html = `<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>${esc(title)}</title>
+<style>
+body{max-width:46em;margin:0 auto;padding:1em;line-height:1.75;font-family:system-ui,-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;}
+h1{font-size:1.5em;text-align:center;}
+h2{font-size:1.15em;margin:2em 0 1em;}
+p{text-indent:2em;margin:.5em 0;}
+.novel-image{text-align:center;margin:1em 0;}
+.novel-image img{max-width:100%;height:auto;}
+.meta{text-align:center;color:#666;font-size:.9em;}
+</style></head>
+<body><h1>${esc(title)}</h1>
+<p class="meta">${esc(author || '佚名')} · ${esc(sourceName || '网络书源')}</p>
+${body}</body></html>`;
+  return new File([html], `${title}.html`, { type: 'text/html' });
+};
 
 export const buildOnlineNovelFiles = async (
   book: Book,
+  format: NovelDownloadFormat = 'epub',
   onProgress?: (done: number, total: number) => void,
   control?: NovelDownloadControl,
-): Promise<OnlineNovelDownloadFiles> => {
+): Promise<OnlineNovelDownloadFile> => {
   const ref = parseOnlineNovelUrl(book.url || '');
   const id = onlineBookId(ref.key, ref.bookId);
   let record = getOnlineBook(id);
@@ -203,7 +252,9 @@ export const buildOnlineNovelFiles = async (
   const chapters = record.chapters;
   if (!chapters.length) throw new Error('该书籍没有可下载的章节');
   if (control?.isCancelled?.()) throw new Error(NOVEL_DOWNLOAD_CANCELLED);
-  const texts = new Array<string>(chapters.length).fill('');
+  const contents = new Array<string>(chapters.length).fill('');
+  const chapterTitles = new Array<string>(chapters.length).fill('');
+  const chapterUrls = new Array<string>(chapters.length).fill('');
   let cursor = 0;
   let finished = 0;
   const worker = async () => {
@@ -217,17 +268,18 @@ export const buildOnlineNovelFiles = async (
       if (i >= chapters.length) return;
       const ch = chapters[i]!;
       let chapterText = '';
+      let title = chapterHeading(i, ch.title || '');
       try {
         const c = await novelChapter(record!.key, record!.bookId, ch);
         if (c && c.content && c.content.trim()) {
-          const content = c.content.trim();
-          chapterText = `${chapterHeading(i, c.title || ch.title || '')}\n\n${content}\n`;
+          title = chapterHeading(i, c.title || ch.title || '');
+          chapterText = c.content.trim();
         } else {
-          chapterText = `${chapterHeading(i, ch.title || '')}\n\n（本章抓取失败，请稍后在源站阅读）\n`;
+          chapterText = '（本章抓取失败，请稍后在源站阅读）';
         }
       } catch {
         if (control?.isCancelled?.()) return;
-        chapterText = `${chapterHeading(i, ch.title || '')}\n\n（本章抓取失败，请稍后在源站阅读）\n`;
+        chapterText = '（本章抓取失败，请稍后在源站阅读）';
       }
       if (control?.isCancelled?.()) return;
       if (control?.throttle) {
@@ -240,7 +292,9 @@ export const buildOnlineNovelFiles = async (
         await control.throttle(Math.max(1, bytes));
       }
       if (control?.isCancelled?.()) return;
-      texts[i] = chapterText;
+      contents[i] = chapterText;
+      chapterTitles[i] = title;
+      chapterUrls[i] = ch.url || '';
       finished++;
       onProgress?.(finished, chapters.length);
     }
@@ -249,14 +303,43 @@ export const buildOnlineNovelFiles = async (
   if (control?.isCancelled?.()) throw new Error(NOVEL_DOWNLOAD_CANCELLED);
   const title = record.title || book.title;
   const author = record.author || book.author || '';
-  const body = `${title}\n作者：${author || '佚名'}\n来源：${record.sourceName || '网络书源'}\n\n${texts.join('\n')}`;
-  const txtFile = createTextBookFile(
-    body,
-    `《${title}》${author ? `作者：${author}` : ''}`,
-    '网络小说',
+  const sourceName = record.sourceName || '网络书源';
+
+  if (format === 'txt') {
+    const body = chapters.map((_, i) => `${chapterTitles[i]}\n\n${contents[i]}\n`).join('\n');
+    const header = `${title}\n作者：${author || '佚名'}\n来源：${sourceName}\n\n`;
+    return {
+      format,
+      file: createTextBookFile(
+        `${header}${body}`,
+        `《${title}》${author ? `作者：${author}` : ''}`,
+        '网络小说',
+      ),
+    };
+  }
+
+  const parsed = chapters.map((_, i) => ({
+    title: chapterTitles[i] || `第${i + 1}章`,
+    blocks: parseNovelContent(contents[i] || '', chapterUrls[i] || undefined),
+  }));
+
+  if (format === 'html') {
+    return { format, file: buildHtmlBook(title, author, sourceName, parsed) };
+  }
+
+  const epub = await buildNovelEpub(
+    {
+      title,
+      author: author || '佚名',
+      sourceName,
+      chapters: parsed,
+    },
+    {
+      referer: chapterUrls.find((url) => !!url),
+      isCancelled: control?.isCancelled,
+    },
   );
-  const { file: epubFile } = await new TxtToEpubConverter().convert({ file: txtFile });
-  return { txtFile, epubFile };
+  return { format, file: epub };
 };
 
 /**

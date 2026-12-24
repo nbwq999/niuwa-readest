@@ -2,8 +2,14 @@ import type { Book } from '@/types/book';
 import type { BookDoc, SectionItem } from '@/libs/document';
 import { CFI } from '@/libs/document';
 import { novelChapter, novelDetail, type NovelChapter } from '@/utils/novelBridge';
-import { getOnlineBook, onlineBookId, upsertOnlineBook, type OnlineBookRecord } from '@/utils/onlineLibrary';
+import {
+  getOnlineBook,
+  onlineBookId,
+  upsertOnlineBook,
+  type OnlineBookRecord,
+} from '@/utils/onlineLibrary';
 import { parseOnlineNovelUrl } from './onlineBookUrl';
+import { blocksToHtml, parseNovelContent } from './novelHtml';
 
 const XHTML_NS = 'http://www.w3.org/1999/xhtml';
 
@@ -15,21 +21,23 @@ const CHAPTER_STYLE = `
 .chapter-body p { font-size: 1em; line-height: 1.85; margin: 0.55em 0; text-indent: 2em; }
 .chapter-error { margin: 2em 0; padding: 1em; border: 1px solid #999; border-radius: 0.6em; line-height: 1.8; }
 .chapter-error h3 { font-size: 1.05em; margin: 0 0 0.5em; }
+.novel-image { margin: 1em 0; text-align: center; }
+.novel-image img { max-width: 100%; height: auto; }
+.novel-image-alt { text-indent: 0 !important; text-align: center; color: #888; }
 `;
 
 const wrapXhtml = (inner: string): string =>
   '<?xml version="1.0" encoding="utf-8"?>\n' +
   `<html xmlns="${XHTML_NS}"><head><meta charset="utf-8"/><title>chapter</title><style>${CHAPTER_STYLE}</style></head><body>${inner}</body></html>`;
 
-const buildChapterHtml = (title: string, content: string): string => {
-  const paragraphs = content
-    .replace(/\r\n?/g, '\n')
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-    .map((line) => `<p>${escapeHtml(line)}</p>`)
-    .join('');
-  return wrapXhtml(`<h2 class="chapter-title">${escapeHtml(title)}</h2><div class="chapter-body">${paragraphs}</div>`);
+const buildChapterHtml = (title: string, content: string, baseUrl?: string): string => {
+  // 书源正文可能是纯文本，也可能夹着 <p>/<br>/<img> 或 Markdown 图片语法；
+  // 统一解析成段落 + 图片块，图片渲染成真正的图片而不是一串标签字符。
+  const blocks = parseNovelContent(content, baseUrl);
+  const inner = blocksToHtml(blocks);
+  return wrapXhtml(
+    `<h2 class="chapter-title">${escapeHtml(title)}</h2><div class="chapter-body">${inner}</div>`,
+  );
 };
 
 const buildErrorHtml = (title: string, reason: string): string =>
@@ -80,7 +88,11 @@ const fetchChapterHtml = (
     promise: novelChapter(record.key, record.bookId, ref, 45000)
       .then((c) => {
         if (c && c.content && c.content.trim()) {
-          const html = buildChapterHtml(c.title || title, c.content.trim());
+          const html = buildChapterHtml(
+            c.title || title,
+            c.content.trim(),
+            ref.url || record.chapters[index]?.url,
+          );
           onChapterLoaded?.(index);
           return html;
         }
@@ -156,7 +168,7 @@ export async function makeOnlineNovelBookDoc(book: Book): Promise<BookDoc> {
     return p;
   };
 
-  const sections: SectionItem[] = chapters.map((chapter, index) => {
+  const sections: SectionItem[] = chapters.map((_chapter, index) => {
     const sectionId = String(index);
     return {
       id: sectionId,
