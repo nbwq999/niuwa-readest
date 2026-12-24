@@ -69,7 +69,11 @@ object DesktopOverlayManager {
     private const val KEY_FONT_ALPHA = "font_alpha"
     private const val KEY_OVERLAY_WIDTH = "overlay_width"
     private const val KEY_TEXT_HEIGHT = "text_height"
+    private const val KEY_AUTO_SCROLL_SPEED = "auto_scroll_speed"
     private const val TWO_FINGER_PRESS_MS = 1000L
+    private const val AUTO_SCROLL_FRAME_MS = 16L
+    private const val AUTO_SCROLL_FRAME_SEC = 0.016f
+    private const val DOUBLE_TAP_TIMEOUT_MS = 320L
     private const val CHANNEL_ID = "niuwa_desktop_overlay"
     private const val NOTIFICATION_ID = 8848
     const val ACTION_RESTORE = "com.bilingify.readest.NIUWA_RESTORE_OVERLAY"
@@ -155,8 +159,16 @@ object DesktopOverlayManager {
     private var screenWidth = 1080
     private var screenHeight = 1920
     private var configCallbacks: ComponentCallbacks? = null
+    private var autoScrollSpeed = 4
+    private var autoScrollOn = false
+    private var autoScrollAccum = 0f
+    private var autoScrollRunnable: Runnable? = null
+    private var autoSeek: SeekBar? = null
+    private var autoSpeedLabel: TextView? = null
     private var twoFingerRunnable: Runnable? = null
     private var twoFingerActive = false
+    private var downX = 0f
+    private var downY = 0f
     private var twoFingerDownX = 0f
     private var twoFingerDownY = 0f
     private var resizeStartX = 0f
@@ -423,6 +435,7 @@ object DesktopOverlayManager {
         hidden = false
         onlineSession++
         cancelTwoFingerPress()
+        stopAutoScroll(false)
         mainHandler.removeCallbacks(streamRetryRunnable)
         if (app != null) cancelHiddenNotification(app)
         mainHandler.post { removeAllWindows() }
@@ -555,12 +568,104 @@ object DesktopOverlayManager {
      * 固定状态下双指按住悬浮窗 1 秒触发隐藏；单指滑动仍交还给 ScrollView 处理。
      * 返回 false 不消费触摸事件，避免影响上下滚动。
      */
+    // ---------- 自动阅读（固定态双击正文开关） ----------
+
+    /** 1~10 级映射到约 10~226 px/秒，1 级约十几秒才走一行。 */
+    private fun autoScrollPxPerSecond(): Float = 10f + (autoScrollSpeed.coerceIn(1, 10) - 1) * 24f
+
+    private fun autoScrollSpeedName(): String = when (autoScrollSpeed) {
+        in 1..3 -> "慢"
+        in 4..7 -> "适中"
+        else -> "快"
+    }
+
+    private fun toggleAutoScroll() {
+        if (autoScrollOn) stopAutoScroll(true) else startAutoScroll()
+    }
+
+    private fun startAutoScroll() {
+        val app = appContext ?: return
+        if (!running || !fixed || hidden || autoScrollOn) return
+        autoScrollOn = true
+        autoScrollAccum = 0f
+        val runnable = object : Runnable {
+            override fun run() {
+                if (!autoScrollOn) return
+                if (!running || !fixed || hidden) {
+                    stopAutoScroll(false)
+                    return
+                }
+                val scroller = scrollView
+                if (scroller == null) {
+                    stopAutoScroll(false)
+                    return
+                }
+                // 每帧累加不足 1px 的部分，保证慢速时也是匀速平移而不是一跳一跳。
+                autoScrollAccum += autoScrollPxPerSecond() * AUTO_SCROLL_FRAME_SEC
+                val step = autoScrollAccum.toInt()
+                if (step > 0) {
+                    autoScrollAccum -= step
+                    scroller.scrollBy(0, step)
+                }
+                if (scroller.canScrollVertically(1)) {
+                    mainHandler.postDelayed(this, AUTO_SCROLL_FRAME_MS)
+                } else {
+                    // 到底：先补下一批章节；补不到且整本已结束才算读完。
+                    try {
+                        maybeLoadMore()
+                    } catch (_: Throwable) {
+                    }
+                    if (streamDone && loadedChapters >= chapters.size) {
+                        stopAutoScroll(true)
+                    } else {
+                        mainHandler.postDelayed(this, 900L)
+                    }
+                }
+            }
+        }
+        autoScrollRunnable = runnable
+        mainHandler.post(runnable)
+        try {
+            Toast.makeText(app, "自动阅读已开启（${autoScrollSpeedName()} · 单指双击正文停止）", Toast.LENGTH_SHORT).show()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun stopAutoScroll(notify: Boolean) {
+        val wasOn = autoScrollOn
+        autoScrollOn = false
+        autoScrollAccum = 0f
+        autoScrollRunnable?.let { mainHandler.removeCallbacks(it) }
+        autoScrollRunnable = null
+        if (notify && wasOn) {
+            appContext?.let {
+                try {
+                    Toast.makeText(it, "自动阅读已停止", Toast.LENGTH_SHORT).show()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
     private fun attachTwoFingerLongPress(view: View, action: () -> Unit) {
         val slop = ViewConfiguration.get(view.context).scaledTouchSlop
+        val doubleTapSlop = slop * 2.2f
+        var lastTapAt = 0L
+        var lastTapX = 0f
+        var lastTapY = 0f
+        // 只有「单根手指」的双击才算：本次手势一旦出现第二根手指，整段手势都不参与双击判定。
+        var gestureMultiTouch = false
         view.setOnTouchListener { _, event ->
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> cancelTwoFingerPress()
+                MotionEvent.ACTION_DOWN -> {
+                    cancelTwoFingerPress()
+                    downX = event.x
+                    downY = event.y
+                    gestureMultiTouch = false
+                }
                 MotionEvent.ACTION_POINTER_DOWN -> {
+                    gestureMultiTouch = true
+                    lastTapAt = 0L
                     if (event.pointerCount >= 2 && fixed && !hidden && running && !twoFingerActive) {
                         cancelTwoFingerPress()
                         twoFingerActive = true
@@ -594,7 +699,32 @@ object DesktopOverlayManager {
                 MotionEvent.ACTION_POINTER_UP -> {
                     if (twoFingerActive && event.pointerCount <= 2) cancelTwoFingerPress()
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> cancelTwoFingerPress()
+                MotionEvent.ACTION_UP -> {
+                    cancelTwoFingerPress()
+                    // 固定态下双击正文：开/关自动阅读。要求这一下基本没有位移，避免和滑动翻页冲突。
+                    if (fixed && !hidden && running && event.pointerCount <= 1 && !gestureMultiTouch) {
+                        val moved = abs(event.x - downX) > slop || abs(event.y - downY) > slop
+                        if (!moved) {
+                            val now = android.os.SystemClock.uptimeMillis()
+                            val nearLastTap = abs(event.x - lastTapX) <= doubleTapSlop &&
+                                abs(event.y - lastTapY) <= doubleTapSlop
+                            if (lastTapAt > 0L && now - lastTapAt <= DOUBLE_TAP_TIMEOUT_MS && nearLastTap) {
+                                lastTapAt = 0L
+                                toggleAutoScroll()
+                            } else {
+                                lastTapAt = now
+                                lastTapX = event.x
+                                lastTapY = event.y
+                            }
+                        } else {
+                            lastTapAt = 0L
+                        }
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    cancelTwoFingerPress()
+                    lastTapAt = 0L
+                }
             }
             false
         }
@@ -619,6 +749,7 @@ object DesktopOverlayManager {
         textColor = prefs.getInt(KEY_TEXT_COLOR, Color.WHITE)
         fontAlphaPercent = prefs.getInt(KEY_FONT_ALPHA, 100).coerceIn(0, 100)
         bold = prefs.getBoolean(KEY_BOLD, readerDefaultBold)
+        autoScrollSpeed = prefs.getInt(KEY_AUTO_SCROLL_SPEED, 4).coerceIn(1, 10)
     }
 
     private fun saveStylePrefs(app: Context) {
@@ -628,6 +759,7 @@ object DesktopOverlayManager {
             .putInt(KEY_TEXT_COLOR, textColor)
             .putInt(KEY_FONT_ALPHA, fontAlphaPercent)
             .putBoolean(KEY_BOLD, bold)
+            .putInt(KEY_AUTO_SCROLL_SPEED, autoScrollSpeed)
             .apply()
     }
 
@@ -1089,6 +1221,36 @@ object DesktopOverlayManager {
         weightRow.addView(View(app), LinearLayout.LayoutParams(0, 1, 1f))
         panel.addView(weightRow)
 
+        val autoRow = settingRow(app, "自动阅读")
+        autoSeek = SeekBar(app).apply {
+            max = 9
+            progress = autoScrollSpeed - 1
+            splitTrack = false
+            progressTintList = ColorStateList.valueOf(COLOR_ACCENT)
+            progressBackgroundTintList = ColorStateList.valueOf(0x38EBEBF5)
+            thumbTintList = ColorStateList.valueOf(COLOR_LABEL)
+            contentDescription = "自动阅读速度"
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    val appCtx = appContext ?: return
+                    autoScrollSpeed = (progress + 1).coerceIn(1, 10)
+                    saveStylePrefs(appCtx)
+                    autoSpeedLabel?.text = "$autoScrollSpeed 级"
+                }
+
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                }
+
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                }
+            })
+        }
+        autoRow.addView(autoSeek, LinearLayout.LayoutParams(0, dp(app, 40f), 1f))
+        autoSpeedLabel = makeValueLabel(app).also { it.text = "$autoScrollSpeed 级" }
+        autoRow.addView(autoSpeedLabel, LinearLayout.LayoutParams(dp(app, 48f), LinearLayout.LayoutParams.WRAP_CONTENT))
+        panel.addView(autoRow)
+
         val resetRow = LinearLayout(app).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1115,7 +1277,7 @@ object DesktopOverlayManager {
             textSize = 12f
             setTextColor(COLOR_LABEL_2)
         }
-        row.addView(label, LinearLayout.LayoutParams(dp(app, 44f), LinearLayout.LayoutParams.WRAP_CONTENT))
+        row.addView(label, LinearLayout.LayoutParams(dp(app, 54f), LinearLayout.LayoutParams.WRAP_CONTENT))
         return row
     }
 
@@ -1132,6 +1294,8 @@ object DesktopOverlayManager {
         lineHeightLabel?.text = String.format(java.util.Locale.US, "%.1f", lineHeight)
         opacityLabel?.text = "$fontAlphaPercent%"
         if (opacitySeek?.progress != fontAlphaPercent) opacitySeek?.progress = fontAlphaPercent
+        if (autoSeek?.progress != autoScrollSpeed - 1) autoSeek?.progress = autoScrollSpeed - 1
+        autoSpeedLabel?.text = "$autoScrollSpeed 级"
         styleChip(weightNormalBtn ?: return, !bold)
         styleChip(weightBoldBtn ?: return, bold)
         for ((color, swatch) in colorSwatches) {
@@ -1321,7 +1485,7 @@ object DesktopOverlayManager {
             maxLines = 3
             setLineSpacing(dp(app, 2f).toFloat(), 1.1f)
             setPadding(0, dp(app, 6f), 0, dp(app, 6f))
-            text = "拖动标题移动位置 · 拖动右下角调整正文大小\n固定后滑动阅读 · 双指长按 1 秒隐藏"
+            text = "拖动标题移动位置 · 拖动右下角调整正文大小\n固定后单指双击开/关自动阅读 · 双指长按 1 秒隐藏"
         }
         infoView = info
 
@@ -1379,7 +1543,7 @@ object DesktopOverlayManager {
                 savedScrollY = scrollView?.scrollY ?: 0
                 setFixedMode(true)
                 windowParams?.let { prefsSavePosition(app, it.x, it.y) }
-                Toast.makeText(app, "已固定：上下滑动正文阅读，双指长按悬浮窗 1 秒隐藏", Toast.LENGTH_SHORT).show()
+                Toast.makeText(app, "已固定：上下滑动阅读，单指双击正文开/关自动阅读，双指长按 1 秒隐藏", Toast.LENGTH_SHORT).show()
             }
         }
         val closeBtn = makeActionButton(
@@ -1529,6 +1693,8 @@ object DesktopOverlayManager {
     private fun setFixedMode(toFixed: Boolean) {
         val app = appContext ?: return
         cancelTwoFingerPress()
+        // 离开固定态就停掉自动阅读，避免解锁后正文自己在动。
+        stopAutoScroll(false)
         if (toFixed && !fixed) {
             // 固定前先收起设置面板，让记录下来的正文高度是「收起设置」时的真实高度。
             settingsVisible = false
@@ -1687,6 +1853,7 @@ object DesktopOverlayManager {
         }
         savedScrollY = scrollView?.scrollY ?: savedScrollY
         cancelTwoFingerPress()
+        stopAutoScroll(false)
         prefsSavePosition(app, params.x, params.y)
         hidden = true
         root.alpha = 0f
