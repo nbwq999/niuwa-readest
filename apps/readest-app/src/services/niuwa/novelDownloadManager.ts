@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import type { Book } from '@/types/book';
 import { eventDispatcher } from '@/utils/event';
-import { buildOnlineNovelTxtFile } from './onlineNovelLibrary';
+import { buildOnlineNovelFiles } from './onlineNovelLibrary';
 
 export type NovelDownloadStatus =
   | 'queued'
@@ -322,7 +322,7 @@ const runTask = async (task: RuntimeTask): Promise<void> => {
   }
   updateRecord(id, { status: 'downloading', error: undefined }, true);
   try {
-    const file = await buildOnlineNovelTxtFile(
+    const { txtFile, epubFile } = await buildOnlineNovelFiles(
       task.book,
       (done, total) => {
         // 暂停时仍可能有已在途的章节返回，只更新进度，不改变暂停状态。
@@ -346,9 +346,9 @@ const runTask = async (task: RuntimeTask): Promise<void> => {
       },
       true,
     );
-    const savedPath = await exportNovelFileToSavePath(task, file);
+    const savedPath = await exportNovelFileToSavePath(task, txtFile);
     if (task.cancelled) throw new Error('NIUWA_NOVEL_DOWNLOAD_CANCELLED');
-    const ok = await task.importFile(file);
+    const ok = await task.importFile(epubFile);
     if (!ok) throw new Error('导入书库失败');
     if (task.cancelled) throw new Error('NIUWA_NOVEL_DOWNLOAD_CANCELLED');
     const finalRecord = records.find((record) => record.id === id);

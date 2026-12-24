@@ -21,7 +21,7 @@ import {
 } from '@/utils/onlineLibrary';
 import { generateCoverSvg } from '@/services/send/conversion/coverGenerator';
 import { rasterizeCoverSvg } from '@/services/rss/feedBook';
-import { createTextBookFile } from '@/utils/txt';
+import { createTextBookFile, TxtToEpubConverter } from '@/utils/txt';
 import {
   buildOnlineNovelUrl,
   onlineNovelHash,
@@ -160,11 +160,18 @@ const NOVEL_DOWNLOAD_CANCELLED = 'NIUWA_NOVEL_DOWNLOAD_CANCELLED';
  * 6 路并发抓章节，失败章节写入提示占位，不中断整本下载。
  * 支持通过 control 实时暂停、继续和取消。
  */
-export const buildOnlineNovelTxtFile = async (
+export interface OnlineNovelDownloadFiles {
+  /** 供用户保存到自选目录的 TXT 副本 */
+  txtFile: File;
+  /** 直接入库的 EPUB，省去导库阶段的 TXT→EPUB 转换 */
+  epubFile: File;
+}
+
+export const buildOnlineNovelFiles = async (
   book: Book,
   onProgress?: (done: number, total: number) => void,
   control?: NovelDownloadControl,
-): Promise<File> => {
+): Promise<OnlineNovelDownloadFiles> => {
   const ref = parseOnlineNovelUrl(book.url || '');
   const id = onlineBookId(ref.key, ref.bookId);
   let record = getOnlineBook(id);
@@ -243,7 +250,13 @@ export const buildOnlineNovelTxtFile = async (
   const title = record.title || book.title;
   const author = record.author || book.author || '';
   const body = `${title}\n作者：${author || '佚名'}\n来源：${record.sourceName || '网络书源'}\n\n${texts.join('\n')}`;
-  return createTextBookFile(body, `《${title}》${author ? `作者：${author}` : ''}`, '网络小说');
+  const txtFile = createTextBookFile(
+    body,
+    `《${title}》${author ? `作者：${author}` : ''}`,
+    '网络小说',
+  );
+  const { file: epubFile } = await new TxtToEpubConverter().convert({ file: txtFile });
+  return { txtFile, epubFile };
 };
 
 /**
