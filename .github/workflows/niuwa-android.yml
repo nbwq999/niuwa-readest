@@ -63,14 +63,15 @@ jobs:
         run: |
           set -euo pipefail
           PLUG="apps/readest-app/src-tauri/plugins/tauri-plugin-native-tts/android/src/main"
-          mkdir -p "$PLUG/assets/tts-model/zipvoice" "$PLUG/jniLibs/arm64-v8a"
+          mkdir -p "$PLUG/assets/tts-model/zipvoice" "$PLUG/jniLibs/arm64-v8a" \
+            /tmp/tts-model/extract /tmp/tts-jni/extract
 
-          curl -fL "$BASE/zipvoice-model.zip" -o /tmp/tts-model.zip
+          curl -fL --retry 3 "$BASE/zipvoice-model.zip" -o /tmp/tts-model.zip
           unzip -q /tmp/tts-model.zip -d /tmp/tts-model/extract
           cp -r /tmp/tts-model/extract/sherpa-onnx-zipvoice-distill-int8-zh-en-emilia/* \
             "$PLUG/assets/tts-model/zipvoice/"
 
-          curl -fL "$BASE/sherpa-onnx-jni-libs.zip" -o /tmp/tts-jni.zip
+          curl -fL --retry 3 "$BASE/sherpa-onnx-jni-libs.zip" -o /tmp/tts-jni.zip
           unzip -q /tmp/tts-jni.zip -d /tmp/tts-jni/extract
           cp /tmp/tts-jni/extract/arm64-v8a/*.so "$PLUG/jniLibs/arm64-v8a/"
 
