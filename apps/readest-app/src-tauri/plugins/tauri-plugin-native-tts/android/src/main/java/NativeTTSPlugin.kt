@@ -491,7 +491,7 @@ class NativeTTSPlugin(private val activity: Activity) : Plugin(activity) {
                 player.prepare()
                 player.play()
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.e(TAG, "克隆朗读失败", e)
             sendEvent(utteranceId, TTSMessageEvent("error", "克隆朗读失败: ${e.message}"))
             releaseClonePlayer()

@@ -1,4 +1,4 @@
-package com.readest.native_tts
+package com.k2fsa.sherpa.onnx
 
 // Copyright (c)  2023  Xiaomi Corporation
 import android.content.res.AssetManager
