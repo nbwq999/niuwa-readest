@@ -37,6 +37,7 @@ class OfflineCloneTts(private val context: Context) {
         val dir = File(context.filesDir, MODEL_DIR)
         return File(dir, "encoder.int8.onnx").exists() &&
             File(dir, "decoder.int8.onnx").exists() &&
+            File(dir, "vocos_24khz.onnx").exists() &&
             File(dir, "tokens.txt").exists()
     }
 
@@ -84,6 +85,7 @@ class OfflineCloneTts(private val context: Context) {
                     tokens = File(dir, "tokens.txt").absolutePath,
                     encoder = File(dir, "encoder.int8.onnx").absolutePath,
                     decoder = File(dir, "decoder.int8.onnx").absolutePath,
+                    vocoder = File(dir, "vocos_24khz.onnx").absolutePath,
                     lexicon = File(dir, "lexicon.txt").absolutePath,
                     featScale = 0.1f,
                     tShift = 0.5f,
