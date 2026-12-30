@@ -150,6 +150,8 @@ class NativeTTSPlugin(private val activity: Activity) : Plugin(activity) {
     companion object {
         private const val TAG = "NativeTTSPlugin"
         private const val CHANNEL_NAME = "tts_events"
+        // 内置本人克隆音色在前端/原生之间约定的音色 id
+        private const val CLONE_VOICE_ID = "niuwa_clone_self"
         private const val IDLE_TIMEOUT_MS = 30L * 60 * 1000 // 30 minutes
         // Longest sleep between A-B repeat checks.
         private const val LOOP_CHECK_MAX_MS = 200L
@@ -160,6 +162,15 @@ class NativeTTSPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private var textToSpeech: TextToSpeech? = null
+
+    // 内置本人克隆音色（端侧离线 ZipVoice）
+    private val cloneInstaller by lazy { ModelPackageInstaller(activity) }
+    private var cloneTts: OfflineCloneTts? = null
+    private val isCloneVoice = AtomicBoolean(false)
+    private var clonePlayer: ExoPlayer? = null
+    private var cloneUtteranceId: String? = null
+    private val cloneCacheDir by lazy { File(activity.filesDir, "tts-cache").apply { mkdirs() } }
+
     private var isInitialized = AtomicBoolean(false)
     private var isPaused = AtomicBoolean(false)
     private var isSpeaking = AtomicBoolean(false)
@@ -412,6 +423,10 @@ class NativeTTSPlugin(private val activity: Activity) : Plugin(activity) {
     }
     
     private suspend fun speakText(text: String, utteranceId: String, preload: Boolean) {
+        if (isCloneVoice.get()) {
+            speakClone(text, utteranceId)
+            return
+        }
         withContext(Dispatchers.Main) {
             try {
                 textToSpeech?.apply {
@@ -439,6 +454,56 @@ class NativeTTSPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
     
+    /** 端侧克隆引擎：合成文本 wav 后用 ExoPlayer 播放，事件回发前端。 */
+    private suspend fun speakClone(text: String, utteranceId: String) {
+        val wavFile = File(cloneCacheDir, "$utteranceId.wav")
+        try {
+            // IO 线程：确保模型就位、加载引擎并合成
+            withContext(Dispatchers.IO) {
+                // A 方案：模型预置在 assets，load() 内首次复制到 filesDir，全程离线
+                if (cloneTts == null) {
+                    cloneTts = OfflineCloneTts(activity).also { it.load() }
+                }
+                // 语速沿用现有设置；系统 TTS 用指数倍率，这里折算为线性 speed（1.0 基准）
+                val speed = (1f / currentRate.get()).coerceIn(0.5f, 2.0f)
+                cloneTts?.synthesize(text, speed, wavFile)
+            }
+            if (!wavFile.exists()) throw IllegalStateException("克隆音频未生成")
+
+            withContext(Dispatchers.Main) {
+                releaseClonePlayer()
+                val player = ExoPlayer.Builder(activity).build()
+                clonePlayer = player
+                cloneUtteranceId = utteranceId
+                player.setMediaItem(MediaItem.fromUri(Uri.fromFile(wavFile)))
+                player.addListener(object : Player.Listener {
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (playbackState == Player.STATE_ENDED) {
+                            sendEvent(utteranceId, TTSMessageEvent("end"))
+                            releaseClonePlayer()
+                        }
+                    }
+                    override fun onPlayerError(error: PlaybackException) {
+                        sendEvent(utteranceId, TTSMessageEvent("error", "克隆播放失败: ${error.message}"))
+                        releaseClonePlayer()
+                    }
+                })
+                player.prepare()
+                player.play()
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "克隆朗读失败", e)
+            sendEvent(utteranceId, TTSMessageEvent("error", "克隆朗读失败: ${e.message}"))
+            releaseClonePlayer()
+        }
+    }
+
+    private fun releaseClonePlayer() {
+        clonePlayer?.release()
+        clonePlayer = null
+        cloneUtteranceId = null
+    }
+
     private fun startEventStream(utteranceId: String) {
         coroutineScope.launch {
             val channel = eventChannels[utteranceId] ?: return@launch
@@ -502,6 +567,16 @@ class NativeTTSPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun stop(invoke: Invoke) {
         try {
+            // 克隆音色：停掉端侧克隆播放器即可
+            if (isCloneVoice.get() || clonePlayer != null) {
+                releaseClonePlayer()
+                speakingJobs.values.forEach { it.cancel() }
+                eventChannels.values.forEach { it.close() }
+                speakingJobs.clear()
+                eventChannels.clear()
+                invoke.resolve()
+                return
+            }
             if (textToSpeech?.stop() == TextToSpeech.SUCCESS) {
                 isSpeaking.set(false)
                 isPaused.set(false)
@@ -545,6 +620,13 @@ class NativeTTSPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun set_voice(invoke: Invoke) {
         val args = invoke.parseArgs(SetVoiceArgs::class.java)
+        // 命中内置本人克隆音色：标记走端侧克隆引擎，不再查询系统 TTS 音色
+        if (args.voice == CLONE_VOICE_ID) {
+            isCloneVoice.set(true)
+            invoke.resolve()
+            return
+        }
+        isCloneVoice.set(false)
         coroutineScope.launch {
             try {
                 if (!isInitialized.get()) {
@@ -579,7 +661,7 @@ class NativeTTSPlugin(private val activity: Activity) : Plugin(activity) {
                 if (!isInitialized.get()) {
                     initializeTTS()
                 }
-                val voices = textToSpeech?.voices?.map { voice ->
+                val systemVoices = textToSpeech?.voices?.map { voice ->
                     val voiceName = voice.name
                     val language = voice.locale.toLanguageTag()
                     val (id, name) = if (language.contains(voiceName)) {
@@ -595,8 +677,20 @@ class NativeTTSPlugin(private val activity: Activity) : Plugin(activity) {
                     }
                 } ?: emptyList()
 
+                // 内置本人克隆音色置顶展示
+                val cloneVoice = JSObject().apply {
+                    put("id", CLONE_VOICE_ID)
+                    put("name", "我的声音（离线）")
+                    put("lang", "zh-CN")
+                    put("disabled", false)
+                }
+                val voices = JSONArray().apply {
+                    put(cloneVoice)
+                    systemVoices.forEach { put(it) }
+                }
+
                 val result = JSObject().apply {
-                    put("voices", JSONArray(voices))
+                    put("voices", voices)
                 }
                 invoke.resolve(result)
             } catch (e: Exception) {

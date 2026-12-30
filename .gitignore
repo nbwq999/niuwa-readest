@@ -62,3 +62,7 @@ apps/readest.koplugin/native/localsend-bin/target/
 
 # scripts/tauri.mjs parks the wry Cargo.lock here during a Linux CEF build
 /Cargo.lock.wry
+
+# 端侧克隆 TTS：大体积模型与原生库由 CI 从 Release 下载，不进 git
+apps/readest-app/src-tauri/plugins/tauri-plugin-native-tts/android/src/main/assets/tts-model/
+apps/readest-app/src-tauri/plugins/tauri-plugin-native-tts/android/src/main/jniLibs/

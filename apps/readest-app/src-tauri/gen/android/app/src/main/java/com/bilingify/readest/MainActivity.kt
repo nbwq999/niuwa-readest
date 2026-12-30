@@ -2,6 +2,7 @@ package com.bilingify.readest
 
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import android.view.ActionMode
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -61,6 +62,47 @@ internal class ConsumedKeyTracker {
 }
 
 class MainActivity : TauriActivity(), KeyDownInterceptor {
+
+    private var lastNiuwaBackTime = 0L
+
+    private fun niuwaExitOrToast() {
+        val now = System.currentTimeMillis()
+        if (now - lastNiuwaBackTime <= 2000L) {
+            lastNiuwaBackTime = 0L
+            finish()
+        } else {
+            lastNiuwaBackTime = now
+            Toast.makeText(this, "再按一次返回桌面", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun handleNiuwaBack() {
+        if (interceptBackKeyEnabled) {
+            wv?.evaluateJavascript(
+                "try { window.onNativeKeyDown('Back', ${KeyEvent.KEYCODE_BACK}); } catch (_) {}",
+                null
+            )
+            return
+        }
+        val webView = wv
+        if (webView == null) {
+            niuwaExitOrToast()
+            return
+        }
+        webView.evaluateJavascript(
+            "(function(){try{if(window.__niuwaHandleBack&&window.__niuwaHandleBack())return '1';" +
+                "var d=document.querySelector('dialog[open]');if(d){window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',keyCode:27,which:27,bubbles:true,cancelable:true}));return '1';}" +
+                "}catch(e){}return '0';})()"
+        ) { result ->
+            if (result == "1" || result == "\"1\"") return@evaluateJavascript
+            if (webView.canGoBack()) {
+                webView.goBack()
+                return@evaluateJavascript
+            }
+            niuwaExitOrToast()
+        }
+    }
+
     private var wv: WebView? = null
     private val consumedVolumeKeys = ConsumedKeyTracker()
     private val barrelEraser = StylusBarrelEraser()
@@ -86,6 +128,9 @@ class MainActivity : TauriActivity(), KeyDownInterceptor {
 
     override fun onWebViewCreate(webView: WebView) {
         wv = webView
+        try { NiuwaWebHost.webView = webView } catch (_: Throwable) {}
+        try { webView.addJavascriptInterface(NovelOverlayBridge(this), "NovelOverlay") } catch (_: Throwable) {}
+        try { webView.addJavascriptInterface(NovelBridge(), "NovelBridge") } catch (_: Throwable) {}
         // requestFocus() out of touch mode (after a hardware page-turn key)
         // otherwise focuses the page's first focusable node, the a11y skip link
         // at the section start, and scrolls the reader there on every wake (#6967).
@@ -363,34 +408,14 @@ class MainActivity : TauriActivity(), KeyDownInterceptor {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
                 OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                OnBackInvokedCallback {
-                    Log.d("MainActivity", "Back invoked callback triggered ${interceptBackKeyEnabled}")
-                    if (interceptBackKeyEnabled) {
-                        Log.d("MainActivity", "Back intercepted (OnBackInvokedCallback)")
-                        wv?.evaluateJavascript(
-                            """window.onNativeKeyDown("Back", ${KeyEvent.KEYCODE_BACK});""",
-                            null
-                        )
-                    } else {
-                        finish()
-                    }
-                }
+                OnBackInvokedCallback { handleNiuwaBack() }
             )
         }
 
         onBackPressedDispatcher.addCallback(this,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
-                    if (interceptBackKeyEnabled) {
-                        Log.d("MainActivity", "Back intercepted (OnBackPressedDispatcher)")
-                        wv?.evaluateJavascript(
-                            """window.onNativeKeyDown("Back", ${KeyEvent.KEYCODE_BACK});""",
-                            null
-                        )
-                    } else {
-                        isEnabled = false
-                        onBackPressedDispatcher.onBackPressed()
-                    }
+                    handleNiuwaBack()
                 }
             }
         )

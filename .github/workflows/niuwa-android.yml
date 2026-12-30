@@ -57,6 +57,23 @@ jobs:
       - name: Copy pdfjs and simplecc into public
         run: pnpm --filter @readest/readest-app setup-vendors
 
+      - name: Download clone TTS model and native libs
+        run: |
+          set -euo pipefail
+          PLUG="apps/readest-app/src-tauri/plugins/tauri-plugin-native-tts/android/src/main"
+          mkdir -p "$PLUG/assets/tts-model/zipvoice" "$PLUG/jniLibs/arm64-v8a"
+
+          gh release download tts-model-v1 -R nbwq999/niuwa-readest \
+            -p zipvoice-model.zip --dir /tmp/tts-model
+          unzip -q /tmp/tts-model/zipvoice-model.zip -d /tmp/tts-model/extract
+          cp -r /tmp/tts-model/extract/sherpa-onnx-zipvoice-distill-int8-zh-en-emilia/* \
+            "$PLUG/assets/tts-model/zipvoice/"
+
+          gh release download tts-model-v1 -R nbwq999/niuwa-readest \
+            -p sherpa-onnx-jni-libs.zip --dir /tmp/tts-jni
+          unzip -q /tmp/tts-jni/sherpa-onnx-jni-libs.zip -d /tmp/tts-jni/extract
+          cp /tmp/tts-jni/extract/arm64-v8a/*.so "$PLUG/jniLibs/arm64-v8a/"
+
       - name: Build Android APK
         env:
           NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
