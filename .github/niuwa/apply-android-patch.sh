@@ -123,17 +123,17 @@ fields = """
 if 'handleNiuwaBack()' not in ms:
     ms = ms.replace(cls, cls + '\n' + fields, 1)
 
-ms, n = re.subn(
-    r'OnBackInvokedCallback\s*\{\s*Log\.d\("MainActivity", "Back invoked callback triggered.*?else\s*\{\s*finish\(\)\s*\}\s*\}',
-    'OnBackInvokedCallback { handleNiuwaBack() }',
-    ms, count=1, flags=re.S)
-assert n == 1, 'OnBackInvokedCallback patch failed'
+    ms, n = re.subn(
+        r'OnBackInvokedCallback\s*\{\s*Log\.d\("MainActivity", "Back invoked callback triggered.*?else\s*\{\s*finish\(\)\s*\}\s*\}',
+        'OnBackInvokedCallback { handleNiuwaBack() }',
+        ms, count=1, flags=re.S)
+    assert n == 1, 'OnBackInvokedCallback patch failed'
 
-ms, n = re.subn(
-    r'override fun handleOnBackPressed\(\)\s*\{.*?isEnabled = false\s*onBackPressedDispatcher\.onBackPressed\(\)\s*\}\s*\}',
-    'override fun handleOnBackPressed() {\n                    handleNiuwaBack()\n                }',
-    ms, count=1, flags=re.S)
-assert n == 1, 'OnBackPressedCallback patch failed'
+    ms, n = re.subn(
+        r'override fun handleOnBackPressed\(\)\s*\{.*?isEnabled = false\s*onBackPressedDispatcher\.onBackPressed\(\)\s*\}\s*\}',
+        'override fun handleOnBackPressed() {\n                    handleNiuwaBack()\n                }',
+        ms, count=1, flags=re.S)
+    assert n == 1, 'OnBackPressedCallback patch failed'
 
 open(mp, 'w', encoding='utf-8').write(ms)
 print('niuwa MainActivity patched')
